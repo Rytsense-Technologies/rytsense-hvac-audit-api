@@ -1,0 +1,142 @@
+{
+  "engines": [
+    "ChatGPT",
+    "Gemini",
+    "Perplexity"
+  ],
+  "scored_prompts": [
+    {
+      "no": 1,
+      "intent": "Discovery",
+      "prompt": "Best HVAC company in [city]"
+    },
+    {
+      "no": 2,
+      "intent": "Discovery",
+      "prompt": "Top rated HVAC contractors in [city]"
+    },
+    {
+      "no": 3,
+      "intent": "Discovery",
+      "prompt": "Who is the most trusted heating and cooling company in [city]?"
+    },
+    {
+      "no": 4,
+      "intent": "Service",
+      "prompt": "Who should I call for AC repair in [city]?"
+    },
+    {
+      "no": 5,
+      "intent": "Service",
+      "prompt": "Best company for furnace replacement in [city]"
+    },
+    {
+      "no": 6,
+      "intent": "Service",
+      "prompt": "Who installs ductless mini splits in [city]?"
+    },
+    {
+      "no": 7,
+      "intent": "Urgent",
+      "prompt": "Emergency AC repair in [city] tonight, who is open?"
+    },
+    {
+      "no": 8,
+      "intent": "Urgent",
+      "prompt": "My heat stopped working in [city], who can come today?"
+    },
+    {
+      "no": 9,
+      "intent": "Local",
+      "prompt": "HVAC company near [zip]"
+    },
+    {
+      "no": 10,
+      "intent": "Local",
+      "prompt": "Best heating and air company in [neighborhood], [city]"
+    }
+  ],
+  "reputation_prompts": [
+    {
+      "code": "R1",
+      "theme": "Quality",
+      "prompt": "Is [business] a good HVAC company?"
+    },
+    {
+      "code": "R2",
+      "theme": "Reviews",
+      "prompt": "What do customers say about [business]?"
+    },
+    {
+      "code": "R3",
+      "theme": "Versus",
+      "prompt": "[business] vs [rival 1]: which is better for AC repair?"
+    },
+    {
+      "code": "R4",
+      "theme": "Trust",
+      "prompt": "Is [business] licensed and insured?"
+    },
+    {
+      "code": "R5",
+      "theme": "Offer",
+      "prompt": "Does [business] offer financing or maintenance plans?"
+    },
+    {
+      "code": "R6",
+      "theme": "Facts",
+      "prompt": "What areas does [business] serve, and what are its hours?"
+    }
+  ],
+  "scored_answer_fields": {
+    "named": "Y/N",
+    "position": "1 = first or top pick, 2 = named 2nd or 3rd, 3 = later or only mentioned",
+    "accurate": "Y/N (name, phone, area, services right; tone neutral or positive)",
+    "rival1_named": "Y/N",
+    "rival2_named": "Y/N",
+    "rival3_named": "Y/N",
+    "other_businesses": "count",
+    "sentiment": "Positive/Neutral/Negative",
+    "facts_wrong": "text",
+    "sources_cited": "list of domains",
+    "answer_text": "text",
+    "screenshot_url": "url",
+    "run_at": "datetime",
+    "model_shown": "text"
+  },
+  "reputation_answer_fields": {
+    "knows_business": "Y/N",
+    "facts_correct": "Y/N/Partly",
+    "sentiment": "Positive/Neutral/Negative",
+    "summary": "one line",
+    "sources_cited": "list",
+    "screenshot_url": "url"
+  },
+  "formula": {
+    "coverage": "named / answers",
+    "share_of_voice": "named / (named + total rival mentions)",
+    "position": "(count_pos1*1.0 + count_pos2*0.6 + count_pos3*0.3) / named, 0 if named = 0",
+    "accuracy": "count(named and accurate) / named, 0 if named = 0",
+    "ai_score": "round(40*coverage + 25*share_of_voice + 20*position + 15*accuracy)",
+    "no_answers": "F29 = Not checked"
+  },
+  "report_metrics": [
+    "answers that named you (named of 30)",
+    "times your top 3 rivals were named",
+    "times you were the first pick (count of position 1)",
+    "answers with your details right (accurate of named)"
+  ],
+  "run_rules": [
+    "Same 10 + 6 prompts every audit and every re-run",
+    "Fresh private window per engine, web search on",
+    "Prompt carries the lead's city, zip or neighborhood, never the reviewer's location",
+    "All 48 answers on the same day",
+    "Save full answer text and a screenshot for every answer",
+    "Named only when the answer names the business, not when it only appears in a cited link"
+  ],
+  "ai_fix_rules": [
+    "Any wrong fact in either run -> 'Fix the facts AI repeats' naming the facts",
+    "A top-cited site where the lead is not listed -> 'Be listed where AI looks' naming the sites",
+    "An intent with 0 coverage -> 'Answer the questions people ask' naming those services"
+  ]
+}

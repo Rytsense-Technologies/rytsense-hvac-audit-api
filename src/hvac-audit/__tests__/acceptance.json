@@ -1,0 +1,191 @@
+[
+  {
+    "name": "American HVAC example (Excel sheet 6)",
+    "inputs": {
+      "own_review_count": 147,
+      "rival_review_counts": [
+        272,
+        210,
+        165
+      ],
+      "own_rating": 4.9,
+      "F14": "Partial",
+      "F15": 1.0,
+      "F17": "Partial",
+      "F22": "Pass",
+      "F24": "Fail",
+      "F28": "Partial",
+      "C01": "Pass",
+      "C05": "Pass",
+      "C06": 7,
+      "C07": "Fail",
+      "C09": "Pass",
+      "C10": "Pass",
+      "C11": "Partial",
+      "C13": "Pass"
+    },
+    "all_other_checks": "Not checked",
+    "expected": {
+      "F08": {
+        "value": 0.6816,
+        "status": "Partial",
+        "earned": 3.5,
+        "assessed": 7
+      },
+      "found": {
+        "earned": 16.5,
+        "assessed": 26,
+        "score": 63,
+        "coverage": 0.26,
+        "label": "Provisional (public data only)",
+        "grade": "Fair"
+      },
+      "catch": {
+        "earned": 44.5,
+        "assessed": 55,
+        "score": 81,
+        "coverage": 0.55,
+        "label": "Provisional (public data only)",
+        "grade": "Strong"
+      },
+      "top5": [
+        [
+          "C06",
+          4.0
+        ],
+        [
+          "C07",
+          4.0
+        ],
+        [
+          "F08",
+          3.5
+        ],
+        [
+          "C11",
+          2.5
+        ],
+        [
+          "F24",
+          2.0
+        ]
+      ]
+    }
+  },
+  {
+    "name": "Northside Heating & Air (report preview sample)",
+    "inputs": {
+      "F01": "Pass",
+      "F02": "Pass",
+      "F03": "Pass",
+      "F04": "Pass",
+      "F05": 22,
+      "F06": 2,
+      "F07": "Pass",
+      "F08": 0.45714285714285713,
+      "F09": 4.8,
+      "F10": 8,
+      "F11": 0.6,
+      "F12": "Partial",
+      "F13": 0.92,
+      "F14": "Partial",
+      "F15": 1.0,
+      "F16": 0.5,
+      "F17": "Partial",
+      "F18": 4,
+      "F21": 62,
+      "F22": "Pass",
+      "F24": "Partial",
+      "F25": 0,
+      "F28": "Partial",
+      "F29": 24,
+      "C01": "Pass",
+      "C02": "Partial",
+      "C03": "Fail",
+      "C05": "Partial",
+      "C06": 7,
+      "C07": "Fail",
+      "C08": 90,
+      "C09": "Pass",
+      "C10": "Pass",
+      "C11": "Partial",
+      "C12": "Partial",
+      "C13": "Partial",
+      "C14": "Pass",
+      "C15": "Partial",
+      "C16": "Fail"
+    },
+    "all_other_checks": "Not checked",
+    "expected": {
+      "found": {
+        "earned": 53.9,
+        "assessed": 86,
+        "score": 63,
+        "grade": "Fair"
+      },
+      "catch": {
+        "earned": 51.0,
+        "assessed": 96,
+        "score": 53,
+        "grade": "Weak"
+      },
+      "top8": [
+        [
+          "C03",
+          8
+        ],
+        [
+          "F29",
+          7.6
+        ],
+        [
+          "F08",
+          7
+        ],
+        [
+          "C05",
+          7.0
+        ],
+        [
+          "C02",
+          5.0
+        ],
+        [
+          "C06",
+          4.0
+        ],
+        [
+          "C07",
+          4
+        ],
+        [
+          "C08",
+          4
+        ]
+      ]
+    }
+  },
+  {
+    "name": "AI score",
+    "inputs": {
+      "answers": 30,
+      "named": 3,
+      "positions": [
+        2,
+        3,
+        3
+      ],
+      "accurate_named": 2,
+      "rival_mentions": 44
+    },
+    "expected": {
+      "coverage": 0.1,
+      "share_of_voice": 0.0638,
+      "position": 0.4,
+      "accuracy": 0.6667,
+      "ai_score": 24,
+      "F29_points": 2.4,
+      "F29_label": "Fail"
+    }
+  }
+]

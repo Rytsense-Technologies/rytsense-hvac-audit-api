@@ -1,0 +1,82 @@
+{
+  "scored": false,
+  "status_values": [
+    "Listed",
+    "Listed, N reviews",
+    "Not listed",
+    "Not a member"
+  ],
+  "action_labels": {
+    "Listed": "Manage listing",
+    "Not listed": "Claim free listing",
+    "Not a member": "See the directory"
+  },
+  "directories": [
+    {
+      "group": "Search and maps",
+      "name": "Google Business Profile",
+      "why": "The #1 source for Maps results and most AI answers",
+      "url": "https://www.google.com/business/"
+    },
+    {
+      "group": "Search and maps",
+      "name": "Bing Places",
+      "why": "Feeds Bing search and Microsoft Copilot answers. You can import your Google profile in minutes",
+      "url": "https://www.bingplaces.com/"
+    },
+    {
+      "group": "Search and maps",
+      "name": "Apple Business Connect",
+      "why": "Puts you on Apple Maps and Siri, the default maps on iPhone",
+      "url": "https://businessconnect.apple.com/"
+    },
+    {
+      "group": "Reviews and neighbors",
+      "name": "Yelp",
+      "why": "One of the sites AI quoted most in your audit",
+      "url": "https://biz.yelp.com/"
+    },
+    {
+      "group": "Reviews and neighbors",
+      "name": "Better Business Bureau (BBB)",
+      "why": "Homeowners check it before letting a contractor in; AI quotes it for trust questions",
+      "url": "https://www.bbb.org/"
+    },
+    {
+      "group": "Reviews and neighbors",
+      "name": "Nextdoor",
+      "why": "Neighbors ask each other for HVAC recommendations here every day",
+      "url": "https://business.nextdoor.com/"
+    },
+    {
+      "group": "Reviews and neighbors",
+      "name": "Facebook Page",
+      "why": "Many homeowners check reviews and recent jobs here",
+      "url": "https://www.facebook.com/business/"
+    },
+    {
+      "group": "HVAC lead and trust sites",
+      "name": "Angi",
+      "why": "Large US home-services site and a frequent AI source for HVAC questions",
+      "url": "https://www.angi.com/"
+    },
+    {
+      "group": "HVAC lead and trust sites",
+      "name": "HomeAdvisor",
+      "why": "Homeowners request HVAC quotes here; same company as Angi",
+      "url": "https://www.homeadvisor.com/"
+    },
+    {
+      "group": "HVAC lead and trust sites",
+      "name": "Thumbtack",
+      "why": "Homeowners post AC and furnace jobs and compare local pros",
+      "url": "https://www.thumbtack.com/"
+    },
+    {
+      "group": "HVAC lead and trust sites",
+      "name": "ACCA Find a Contractor",
+      "why": "The HVAC industry's own homeowner directory, for ACCA member contractors",
+      "url": "https://hvac-contractors.acca.org/acca-at-home"
+    }
+  ]
+}

@@ -1,0 +1,195 @@
+/**
+ * Environment configuration. Every value the process needs is read and validated here, once,
+ * at startup. Validation errors name the variable and the problem, never the value, so a
+ * misconfigured DATABASE_URL is never echoed into logs.
+ */
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+
+export type NodeEnv = 'development' | 'test' | 'production';
+export type DatabaseSslMode = 'auto' | 'require' | 'disable';
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
+
+export class ConfigError extends Error {
+  constructor(public readonly problems: string[]) {
+    super(`Invalid environment configuration:\n  - ${problems.join('\n  - ')}`);
+    this.name = 'ConfigError';
+  }
+}
+
+/**
+ * Load `.env` from the backend folder if it exists. Variables already set in the real
+ * environment win (Render sets them in its dashboard and has no .env file).
+ */
+export function loadDotEnv(file = path.resolve(process.cwd(), '.env')): void {
+  if (existsSync(file)) process.loadEnvFile(file);
+}
+
+/** Treat `KEY=` (empty) the same as an unset variable. */
+const optionalString = z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().trim().optional());
+
+const isPostgresUrl = (v: string) => {
+  if (!/^postgres(ql)?:\/\//i.test(v)) return false;
+  try {
+    const u = new URL(v);
+    return u.hostname.length > 0;
+  } catch {
+    return false;
+  }
+};
+
+const postgresUrl = (name: string) =>
+  z
+    .string({ error: `${name} is required` })
+    .trim()
+    .min(1, `${name} is required`)
+    .refine(isPostgresUrl, `${name} must be a postgres:// or postgresql:// connection string`);
+
+const intFromEnv = (def: number, min: number, max: number) =>
+  z.preprocess((v) => (v === undefined || v === '' ? def : v), z.coerce.number().int().min(min).max(max));
+
+const dbSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  DATABASE_URL: postgresUrl('DATABASE_URL'),
+  /** Optional direct (non-pooled) Neon URL for migrations. Falls back to DATABASE_URL. */
+  MIGRATION_DATABASE_URL: optionalString.refine((v) => v === undefined || isPostgresUrl(v), 'MIGRATION_DATABASE_URL must be a postgres:// connection string'),
+  DATABASE_SSL: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['auto', 'require', 'disable']).default('auto')),
+  DB_POOL_MAX: intFromEnv(5, 1, 50),
+  LOG_LEVEL: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['debug', 'info', 'warn', 'error', 'silent']).default('info')),
+});
+
+const appSchema = dbSchema.extend({
+  PORT: intFromEnv(4311, 1, 65535),
+  FRONTEND_ORIGINS: z.string({ error: 'FRONTEND_ORIGINS is required' }).trim().min(1, 'FRONTEND_ORIGINS is required'),
+  /** Number of proxy hops to trust for the client IP. Render: 1. Local: 0. */
+  TRUST_PROXY: intFromEnv(0, 0, 10),
+  RATE_LIMIT_WINDOW_MINUTES: intFromEnv(15, 1, 1440),
+  RATE_LIMIT_API_MAX: intFromEnv(100, 1, 100000),
+  RATE_LIMIT_SUBMIT_MAX: intFromEnv(5, 1, 10000),
+  DUPLICATE_WINDOW_MINUTES: intFromEnv(10, 0, 1440),
+  CRM_PROVIDER: optionalString,
+  // Future integrations (Milestone 3+). Accepted and kept out of logs; never required now.
+  GOOGLE_PLACES_API_KEY: optionalString,
+  PAGESPEED_API_KEY: optionalString,
+  DATAFORSEO_LOGIN: optionalString,
+  DATAFORSEO_PASSWORD: optionalString,
+});
+
+export interface DbConfig {
+  nodeEnv: NodeEnv;
+  databaseUrl: string;
+  migrationDatabaseUrl: string;
+  databaseSsl: DatabaseSslMode;
+  dbPoolMax: number;
+  logLevel: LogLevel;
+}
+
+export interface AppConfig extends DbConfig {
+  port: number;
+  frontendOrigins: string[];
+  trustProxy: number;
+  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number };
+  duplicateWindowMinutes: number;
+  crmProvider: string | undefined;
+  integrations: {
+    googlePlacesApiKey: string | undefined;
+    pagespeedApiKey: string | undefined;
+    dataForSeoLogin: string | undefined;
+    dataForSeoPassword: string | undefined;
+  };
+}
+
+type Env = Record<string, string | undefined>;
+
+function formatIssues(error: z.ZodError): string[] {
+  return error.issues.map((i) => {
+    const key = i.path.join('.') || '(root)';
+    // Messages never contain the received value.
+    return i.message.startsWith(key) ? i.message : `${key}: ${i.message}`;
+  });
+}
+
+function toDbConfig(e: z.infer<typeof dbSchema>): DbConfig {
+  return {
+    nodeEnv: e.NODE_ENV,
+    databaseUrl: e.DATABASE_URL,
+    migrationDatabaseUrl: e.MIGRATION_DATABASE_URL ?? e.DATABASE_URL,
+    databaseSsl: e.DATABASE_SSL,
+    dbPoolMax: e.DB_POOL_MAX,
+    logLevel: e.LOG_LEVEL,
+  };
+}
+
+/** Config for database scripts (migrate, seed): only database settings are required. */
+export function loadDbConfig(env: Env = process.env): DbConfig {
+  const parsed = dbSchema.safeParse(env);
+  if (!parsed.success) throw new ConfigError(formatIssues(parsed.error));
+  return toDbConfig(parsed.data);
+}
+
+/** Parse FRONTEND_ORIGINS into exact origins. Each entry must be a bare origin, no path. */
+export function parseOrigins(raw: string, nodeEnv: NodeEnv): { origins: string[]; problems: string[] } {
+  const problems: string[] = [];
+  const origins: string[] = [];
+  for (const entry of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    let u: URL;
+    try {
+      u = new URL(entry);
+    } catch {
+      problems.push(`FRONTEND_ORIGINS: "${entry}" is not a valid origin`);
+      continue;
+    }
+    if (u.origin === 'null' || u.origin !== entry.replace(/\/$/, '')) {
+      problems.push(`FRONTEND_ORIGINS: "${entry}" must be a bare origin like https://example.com (no path, query or wildcard)`);
+      continue;
+    }
+    if (nodeEnv === 'production' && u.protocol !== 'https:') {
+      problems.push(`FRONTEND_ORIGINS: "${entry}" must use https in production`);
+      continue;
+    }
+    if (!origins.includes(u.origin)) origins.push(u.origin);
+  }
+  if (!origins.length && !problems.length) problems.push('FRONTEND_ORIGINS must list at least one origin');
+  return { origins, problems };
+}
+
+/** Full API configuration. Throws ConfigError listing every problem found. */
+export function loadConfig(env: Env = process.env): AppConfig {
+  const parsed = appSchema.safeParse(env);
+  if (!parsed.success) throw new ConfigError(formatIssues(parsed.error));
+  const e = parsed.data;
+  const problems: string[] = [];
+
+  const { origins, problems: originProblems } = parseOrigins(e.FRONTEND_ORIGINS, e.NODE_ENV);
+  problems.push(...originProblems);
+
+  if (e.NODE_ENV === 'production' && e.DATABASE_SSL === 'disable') {
+    problems.push('DATABASE_SSL=disable is not allowed in production (Neon requires TLS)');
+  }
+  if (e.CRM_PROVIDER !== undefined) {
+    // No CRM provider has been chosen by marketing yet, so none is implemented. Failing here
+    // stops anyone believing leads are being pushed to a CRM when they are not.
+    problems.push(`CRM_PROVIDER is set to "${e.CRM_PROVIDER}" but no CRM integration is implemented yet. Leave it empty until marketing supplies the CRM details (see docs/MILESTONE-2-CHECKLIST.md).`);
+  }
+  if ((e.DATAFORSEO_LOGIN === undefined) !== (e.DATAFORSEO_PASSWORD === undefined)) {
+    problems.push('DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD must be set together');
+  }
+  if (problems.length) throw new ConfigError(problems);
+
+  return {
+    ...toDbConfig(e),
+    port: e.PORT,
+    frontendOrigins: origins,
+    trustProxy: e.TRUST_PROXY,
+    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX },
+    duplicateWindowMinutes: e.DUPLICATE_WINDOW_MINUTES,
+    crmProvider: e.CRM_PROVIDER,
+    integrations: {
+      googlePlacesApiKey: e.GOOGLE_PLACES_API_KEY,
+      pagespeedApiKey: e.PAGESPEED_API_KEY,
+      dataForSeoLogin: e.DATAFORSEO_LOGIN,
+      dataForSeoPassword: e.DATAFORSEO_PASSWORD,
+    },
+  };
+}

@@ -1,0 +1,89 @@
+# API reference
+
+Base URL: local `http://localhost:4311`; production to be decided at deployment (Render URL or a custom domain such as `api.rytsensetech.com`).
+
+All responses are JSON. Success: `{ "success": true, "message": "...", "data": { ... } }`. Error: `{ "success": false, "message": "...", "errors"?: [{ "field", "message" }], "requestId": "..." }`. Every response carries an `X-Request-Id` header; quote it when reporting a problem.
+
+## GET /healthz
+
+The process is running. No database call. `200 { success: true, message: "OK", data: { status: "ok", uptimeSeconds } }`.
+
+## GET /readyz
+
+`200` when the database answers, every migration is applied and the bundled catalogue version is seeded. Otherwise `503` with which check failed:
+
+```json
+{ "success": false, "message": "Not ready.", "data": { "checks": { "database": "ok", "migrations": "ok", "catalogue": "failed" } } }
+```
+
+## POST /api/v1/audits
+
+Landing page form submission. Headers: `Content-Type: application/json` (required, else 415). `Idempotency-Key: <8-200 chars of A-Z a-z 0-9 - _ : .>` (optional; send a new UUID per form submission and reuse it on retries).
+
+### Body (field names exactly as on the landing page)
+
+| Field | Step | Rules |
+|---|---|---|
+| `gbp_link` | 1 | Required unless `no_gbp` is true; must be empty when `no_gbp` is true. Google Maps / Business Profile link: `google.<tld>/maps...` (www. or maps. allowed), `maps.app.goo.gl/...`, `goo.gl/maps...`, `g.page/...`, `share.google/...`. Scheme optional |
+| `no_gbp` | 1 | Checkbox: `true`/`false`, or `"on"`/`"true"`/`"false"`. Default false |
+| `website` | 1 | Required. Domain with alphabetic TLD, scheme optional (`yourcompany.com`). No IPs, localhost or credentials. Stored as `https://yourcompany.com/` |
+| `name` | 2 | Required, 1-200 characters, must contain a letter |
+| `email` | 2 | Required, valid address, max 254 |
+| `phone` | 2 | Required, US number (10 digits, or 11 starting with 1; any common formatting) |
+| `consent` | 2 | Must be `true` (or `"on"`). Covers email and calls only |
+| `source` | hidden | Optional; if sent must be `"free audit"` |
+| `company` | hidden | Optional; must be empty. The business name comes from Google later |
+
+Any other field is rejected. The stored consent wording is the server's copy: "I agree Rytsense may email and call me about my audit. See our privacy policy."
+
+### Responses
+
+| Status | When | Body `data` |
+|---|---|---|
+| 201 | Audit created | `auditId`, `status: "new"`, `duplicate: false`, `statusToken`, `thankYou { heading, message }` |
+| 200 | Duplicate: same Idempotency-Key and body, or identical submission within the duplicate window | Same `auditId`, `duplicate: true`, no `statusToken` |
+| 400 | Validation failed / malformed JSON / bad Idempotency-Key | `errors[]` with `field` and `message` |
+| 403 | `Origin` not in the allowlist | |
+| 409 | Idempotency-Key reused with a different body | |
+| 413 | Body over 10 KB | |
+| 415 | Not `application/json` | |
+| 429 | Rate limit (default 5 submissions / 15 min / IP; 100 API calls / 15 min / IP) | `RateLimit`, `RateLimit-Policy` headers |
+| 503 | Catalogue not seeded / database unavailable | |
+
+Show `data.thankYou.heading` and `data.thankYou.message` on success (200 or 201). Never show a delivery time.
+
+### Validation messages
+
+| Field | Message |
+|---|---|
+| gbp_link | Please add your Google Business Profile link, or tick "I don't have a Google Business Profile yet". / Please paste a Google Maps or Google Business Profile share link. / Leave the Google Business Profile link empty when "I don't have a Google Business Profile yet" is ticked. |
+| website | Please add your website. / Please enter a valid website address, like yourcompany.com. |
+| name | Please enter your full name. / Please enter your full name using letters. |
+| email | Please enter your email address. / Please enter a valid email address. |
+| phone | Please enter your phone number. / Please enter a valid US phone number. |
+| consent | Please tick the consent box so we can email and call you about your audit. |
+
+### Browser example (for wiring the landing page later)
+
+```js
+const res = await fetch('https://<api-host>/api/v1/audits', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+  body: JSON.stringify({ gbp_link, no_gbp, website, name, email, phone, consent }),
+});
+const json = await res.json();
+if (json.success) showThankYou(json.data.thankYou); else showErrors(json.errors);
+```
+
+## GET /api/v1/audits/:id/status
+
+Header `Authorization: Bearer <statusToken>` (the token from the 201 response).
+
+| Status | When |
+|---|---|
+| 200 | `data: { auditId, status, submittedAt, statusChangedAt }`, `Cache-Control: no-store` |
+| 400 | `:id` is not a UUID |
+| 401 | Missing or malformed token |
+| 404 | Unknown audit or wrong token (identical responses, so ids cannot be probed) |
+
+Never returns lead details, check results, scores or internal notes. There is no public endpoint that changes status.

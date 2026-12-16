@@ -1,0 +1,150 @@
+{
+  "grades": [
+    {
+      "min": 80,
+      "label": "Strong"
+    },
+    {
+      "min": 60,
+      "label": "Fair"
+    },
+    {
+      "min": 40,
+      "label": "Weak"
+    },
+    {
+      "min": 0,
+      "label": "Critical"
+    }
+  ],
+  "coverage_label": {
+    "full_if_coverage_at_least": 0.7,
+    "full": "Full score",
+    "provisional": "Provisional (public data only)",
+    "shown_to_client": false
+  },
+  "status_factor": {
+    "Pass": 1.0,
+    "Partial": 0.5,
+    "Fail": 0.0,
+    "Not checked": null
+  },
+  "client_labels": {
+    "Pass": "Good",
+    "Partial": "Needs attention",
+    "Fail": "Fix now",
+    "Not checked": "Not checked"
+  },
+  "impact_tag": [
+    {
+      "min_points_lost": 5,
+      "label": "High impact"
+    },
+    {
+      "min_points_lost": 3,
+      "label": "Medium impact"
+    },
+    {
+      "min_points_lost": 0,
+      "label": "Low impact"
+    }
+  ],
+  "top_fixes": {
+    "rank_by": "points lost desc, ties keep catalogue order F01..F29 then C01..C16",
+    "top": 5,
+    "next": 3
+  },
+  "strengths": {
+    "max": 4,
+    "order": [
+      "any area with result >= 90%: '{area}: {pct}% in good shape'",
+      "F09 Pass and own rating >= lowest rival rating: '{rating} rating, as good as the top 3 near you'",
+      "Pass items in order: C05 'Online booking in place', C01 'Tap-to-call on every page', F22 'Secure, phone-friendly website', C10 'Licences and guarantees shown', F15 'A page for every service', C13 'Clear emergency message'"
+    ],
+    "hide_if_empty": true
+  },
+  "area_finding": {
+    "all_pass": "All good here. Keep it up.",
+    "one_checked": "Needs attention. Start with: {item}.",
+    "default": "{passed} of {checked} items {is|are} in good shape. Start with: {worst_item}.",
+    "none_checked": "Not checked in this audit."
+  },
+  "what_we_found": {
+    "number_checks": "measured value in words, e.g. '22 photos', '7 fields', '#4 in the map pack', '62/100'",
+    "pick_checks": "the part of the rule matching the status, e.g. 'Partial = thin' -> 'Thin'",
+    "not_checked": "We could not see this from outside"
+  },
+  "what_to_do": {
+    "pass": "No change needed",
+    "not_checked": "We can add this in your free walkthrough",
+    "otherwise": "checks.json client_fix; render [phrase] as a link to link_url"
+  },
+  "brand_rules": [
+    "Never name a Rytsense product in the customer report",
+    "At most one link per fix",
+    "Brand appears only as logo, 'Prepared by Rytsense' and the closing box"
+  ],
+  "ctas": {
+    "button": "Book Your Free Trial",
+    "url": "https://www.rytsensetech.com/hvac/book-a-demo/",
+    "box_1": {
+      "after": "next 3 fixes",
+      "text": "{n} of your top 5 fixes are about answering calls and booking jobs. Want to see how HVAC companies in {city} handle these without adding office staff?",
+      "n": "count of Catch checks in the top 5",
+      "show_if": "n >= 1"
+    },
+    "box_2": {
+      "after": "directory list",
+      "text": "More listings bring more calls. Make sure every one of them gets answered, day and night, with an [AI receptionist built for HVAC].",
+      "link_url": "https://www.rytsensetech.com/hvac/ai-voice-receptionist/"
+    },
+    "closing": {
+      "title": "Want help fixing this?",
+      "trust": "Free and no obligation. You keep this report either way.",
+      "text": "Book a free 15-minute walkthrough of your report. We will show you which fixes you can do yourself this week, and which ones AI can take off your plate, like answering calls and following up on quotes.",
+      "buttons": [
+        "Book My Walkthrough",
+        "Book Your Free Trial"
+      ]
+    },
+    "email_line": "Tired of missing calls after hours? You can [try an AI receptionist free] and have every call answered from tonight."
+  },
+  "time_promises": "None anywhere (page, form, email, report). Internal target: approve within 1 business day.",
+  "footer": "Data checked on {date}. Google results, reviews and AI answers change over time, so a re-check later may differ. How we score: each item is marked Good, Needs attention or Fix now, using the same rules for every HVAC business. Items we cannot see are left out, never counted as a fail. Reviews and Maps results are compared with your top 3 local rivals. Nobody can guarantee Google or AI rankings; this report shows what to fix and in what order.",
+  "never_show_client": [
+    "check IDs",
+    "rule text",
+    "points",
+    "coverage %",
+    "product names",
+    "delivery time"
+  ],
+  "owner_questions": [
+    {
+      "q": "What happens when a customer calls and nobody can pick up, in business hours and after hours?",
+      "feeds": [
+        "C02",
+        "C03"
+      ]
+    },
+    {
+      "q": "How fast do you usually reply to a web form or quote request?",
+      "feeds": [
+        "C08",
+        "C15"
+      ]
+    },
+    {
+      "q": "Where do you keep track of new leads?",
+      "feeds": [
+        "C14"
+      ]
+    },
+    {
+      "q": "What happens to quotes that do not close?",
+      "feeds": [
+        "C16"
+      ]
+    }
+  ]
+}

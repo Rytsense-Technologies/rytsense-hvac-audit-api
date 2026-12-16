@@ -1,0 +1,41 @@
+# Render Blueprint for the Rytsense HVAC Audit API (Milestone 2).
+# Nothing is created until someone applies this Blueprint in the Render dashboard.
+# Review the plan before applying: "free" spins down when idle; a paid plan is needed for
+# always-on service. Do not add the background worker until Milestone 3 has job handlers.
+#
+# Repository layout: this file must sit at the ROOT of the GitHub repository, and that root
+# is this backend package (package.json, src/, migrations/ next to this file). So there is
+# no rootDir. If the backend is ever moved into a subfolder of a larger repository, move
+# this file to that repository's root and add `rootDir: <subfolder>` to each service.
+services:
+  - type: web
+    name: rytsense-hvac-audit-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci --include=dev && npm run build && npm prune --omit=dev
+    startCommand: node dist/src/server.js
+    healthCheckPath: /healthz
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: FRONTEND_ORIGINS
+        value: https://rytsensetech.com,https://www.rytsensetech.com
+      - key: DATABASE_URL
+        sync: false # paste the Neon pooled connection string in the dashboard
+      - key: MIGRATION_DATABASE_URL
+        sync: false # optional: Neon direct connection string
+      - key: LOG_LEVEL
+        value: info
+
+  # Milestone 3 (paid service; do not enable without approval):
+  # - type: worker
+  #   name: rytsense-hvac-audit-worker
+  #   runtime: node
+  #   buildCommand: npm ci --include=dev && npm run build && npm prune --omit=dev
+  #   startCommand: node dist/src/worker.js
