@@ -36,3 +36,23 @@ export async function insertLead(db: Queryable, lead: NewLead): Promise<LeadRow>
   );
   return rows[0] as LeadRow;
 }
+
+export interface LeadEnrichmentUpdate {
+  placeId?: string | null;
+  company?: string | null;
+}
+
+/**
+ * Persist verified Place ID and company name without overwriting existing verified values
+ * or touching the contact person's `name`.
+ */
+export async function updateLeadEnrichment(db: Queryable, id: string, update: LeadEnrichmentUpdate): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE leads SET
+       place_id = COALESCE($2, place_id),
+       company = COALESCE($3, company)
+     WHERE id = $1`,
+    [id, update.placeId ?? null, update.company ?? null],
+  );
+  return rowCount === 1;
+}

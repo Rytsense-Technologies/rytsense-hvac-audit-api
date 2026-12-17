@@ -1,10 +1,10 @@
 /**
- * Job worker loop for the future Render Background Worker.
+ * Job worker loop for the Render Background Worker.
  *
- * A worker only claims job types it has a handler for. Milestone 2 registers no handlers,
- * so queued `audit.collect` jobs stay queued (honestly "not started") until Milestone 3
- * adds the collectors. Nothing here pretends collection happened.
+ * A worker only claims job types it has a handler for. Registered handlers process
+ * claimed jobs, while `PermanentJobError` marks a job failed immediately without retries.
  */
+import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { Pool } from 'pg';
 
@@ -12,6 +12,20 @@ import type { Logger } from '../utils/logger';
 import { claimJobs, completeJob, failJob, releaseStaleJobs, type Job } from './queue';
 
 export type JobHandler = (job: Job, ctx: { pool: Pool; logger: Logger }) => Promise<void>;
+
+/**
+ * Thrown by a job handler when an outcome is permanent (e.g. invalid payload, unresolvable
+ * GBP link, manual-review routing) and must not be retried with backoff.
+ */
+export class PermanentJobError extends Error {
+  constructor(
+    public readonly reason: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PermanentJobError';
+  }
+}
 
 export interface WorkerOptions {
   pool: Pool;
@@ -37,23 +51,53 @@ export function createWorker(opts: WorkerOptions): Worker {
   let running: Promise<unknown> | undefined;
   let stopped = false;
 
-  async function runJob(job: Job): Promise<void> {
+  async function runJob(job: Job, claimToken: string): Promise<void> {
     const handler = opts.handlers[job.type];
     try {
       if (!handler) throw new Error(`No handler registered for job type ${job.type}`);
       await handler(job, { pool: opts.pool, logger: log.child({ jobId: job.id, jobType: job.type }) });
-      await completeJob(opts.pool, job.id, workerId);
-      log.info('job succeeded', { jobId: job.id, jobType: job.type, attempt: job.attempts });
+      const completed = await completeJob(opts.pool, job.id, claimToken);
+
+      if (!completed) {
+        log.warn('job completion skipped; claim ownership lost', {
+          jobId: job.id,
+          jobType: job.type,
+          attempt: job.attempts,
+        });
+        return;
+      }
+
+      log.info('job succeeded', {
+        jobId: job.id,
+        jobType: job.type,
+        attempt: job.attempts,
+      });
     } catch (err) {
-      const status = await failJob(opts.pool, job.id, workerId, err);
-      log.warn('job attempt failed', { jobId: job.id, jobType: job.type, attempt: job.attempts, nextStatus: status, err });
+      const permanent = err instanceof PermanentJobError;
+      try {
+        const status = await failJob(opts.pool, job.id, claimToken, err, { permanent });
+        log.warn('job attempt failed', { jobId: job.id, jobType: job.type, attempt: job.attempts, permanent, nextStatus: status, err });
+      } catch (recordErr) {
+        log.error('failed to record job failure', { jobId: job.id, jobType: job.type, attempt: job.attempts, permanent, err: recordErr, originalErr: err });
+      }
     }
   }
 
   async function tick(): Promise<number> {
     await releaseStaleJobs(opts.pool, opts.staleAfterSeconds ?? 900);
-    const jobs = await claimJobs(opts.pool, { workerId, types, limit: 1 });
-    for (const job of jobs) await runJob(job);
+
+    const claimToken = randomUUID();
+
+    const jobs = await claimJobs(opts.pool, {
+      workerId: claimToken,
+      types,
+      limit: 1,
+    });
+
+    for (const job of jobs) {
+      await runJob(job, claimToken);
+    }
+
     return jobs.length;
   }
 

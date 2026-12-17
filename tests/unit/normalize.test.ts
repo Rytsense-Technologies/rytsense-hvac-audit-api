@@ -21,12 +21,14 @@ describe('normalizeGbpLink (same hosts as the landing page regex)', () => {
     'https://maps.app.goo.gl/Xy12AbCd',
     'maps.app.goo.gl/Xy12AbCd',
     'https://www.google.com/maps/place/Northside+Heating/@39.9,-83.0,15z',
+    'https://www.google.com/maps/place/Northside+HVAC%2C+LLC/',
     'https://google.com/maps?cid=123',
     'https://www.google.co.uk/maps/place/x',
     'https://maps.google.com/maps?cid=123',
     'https://goo.gl/maps/abc123',
     'https://g.page/northside-hvac',
     'https://share.google/AbCdEf',
+    'https://www.google.com:443/maps/place/x',
   ])('accepts %s', (input) => expect(normalizeGbpLink(input)).not.toBeNull());
 
   it.each([
@@ -39,6 +41,14 @@ describe('normalizeGbpLink (same hosts as the landing page regex)', () => {
     'https://goo.gl/abc',
     'not a link',
     'ftp://maps.app.goo.gl/x',
+    'https://www.google.com:8443/maps/place/x',
+    'https://maps.app.goo.gl:8080/Xy12AbCd',
+    'https://www.google.com./maps/place/x',
+    'https://g.page./northside-hvac',
+    'https://user:pass@www.google.com/maps/place/x',
+    'https://www.google.com/maps/%2e%2e/search?q=hvac',
+    'https://maps.app.goo.gl/%2e%2e',
+    'https://www.google.com\\@evil.com/maps',
   ])('rejects %s', (input) => expect(normalizeGbpLink(input)).toBeNull());
 });
 

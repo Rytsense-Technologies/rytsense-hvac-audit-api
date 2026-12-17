@@ -20,7 +20,7 @@ const MAX_URL_LENGTH = 2048;
 
 function parseHttpUrl(input: string): URL | null {
   const s = input.trim();
-  if (!s || s.length > MAX_URL_LENGTH || /\s/.test(s)) return null;
+  if (!s || s.length > MAX_URL_LENGTH || /[\s\\\u0000-\u001f\u007f]/.test(s)) return null;
   let u: URL;
   try {
     u = new URL(HAS_SCHEME.test(s) ? s : `https://${s}`);
@@ -56,12 +56,30 @@ const GOOGLE_HOST = /^(?:www\.|maps\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$/;
 const isMapsPath = (p: string) => p === '/maps' || p.startsWith('/maps/');
 const SHORT_LINK_HOSTS = new Set(['maps.app.goo.gl', 'g.page', 'share.google']);
 
+function isDefaultHttpPort(u: URL): boolean {
+  if (!u.port) return true;
+  return (u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80');
+}
+
+function hasPathTraversalSegment(pathname: string): boolean {
+  return pathname.split('/').some((seg) => {
+    try {
+      const decoded = decodeURIComponent(seg);
+      return decoded === '.' || decoded === '..';
+    } catch {
+      return true;
+    }
+  });
+}
+
 /** Accepts the Google Maps / Business Profile share-link forms the landing page accepts. */
 export function normalizeGbpLink(input: string): string | null {
   const u = parseHttpUrl(input);
-  if (!u) return null;
+  if (!u || !isDefaultHttpPort(u)) return null;
   const host = u.hostname.toLowerCase();
+  if (!host || host.endsWith('.')) return null;
   const path = u.pathname;
+  if (hasPathTraversalSegment(path)) return null;
   const ok =
     (GOOGLE_HOST.test(host) && isMapsPath(path)) ||
     (host === 'goo.gl' && isMapsPath(path)) ||

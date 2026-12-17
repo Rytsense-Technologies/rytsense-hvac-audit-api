@@ -28,6 +28,28 @@ export interface AuditStatusRow {
   status_changed_at: Date;
 }
 
+export interface AuditCollectRow {
+  id: string;
+  lead_id: string;
+  website: string;
+  catalogue_version: string;
+  gbp_link: string | null;
+  status: AuditStatus;
+  place_id: string | null;
+  business_name: string | null;
+  city: string | null;
+  zip: string | null;
+  neighborhood: string | null;
+}
+
+export interface AuditEnrichmentUpdate {
+  placeId?: string | null;
+  businessName?: string | null;
+  city?: string | null;
+  zip?: string | null;
+  neighborhood?: string | null;
+}
+
 export async function insertAudit(db: Queryable, audit: NewAudit): Promise<AuditSummaryRow> {
   const { rows } = await db.query<AuditSummaryRow>(
     `INSERT INTO audits (lead_id, website, gbp_link, catalogue_version, status_token_hash, idempotency_key_hash, submission_fingerprint)
@@ -82,6 +104,49 @@ export async function updateStatus(
             sent_at = CASE WHEN $5 THEN now() ELSE sent_at END
      WHERE id = $1 AND status = $2`,
     [id, from, to, extra.approvedAt ?? false, extra.sentAt ?? false],
+  );
+  return rowCount === 1;
+}
+
+export async function findForCollectionById(
+  db: Queryable,
+  id: string,
+): Promise<AuditCollectRow | null> {
+  const { rows } = await db.query<AuditCollectRow>(
+    `SELECT
+       id,
+       lead_id,
+       website,
+       catalogue_version,
+       gbp_link,
+       status,
+       place_id,
+       business_name,
+       city,
+       zip,
+       neighborhood
+     FROM audits
+     WHERE id = $1`,
+    [id],
+  );
+
+  return rows[0] ?? null;
+}
+
+/**
+ * Persist verified business details without overwriting existing verified values with null.
+ */
+export async function updateAuditEnrichment(db: Queryable, id: string, update: AuditEnrichmentUpdate): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE audits SET
+       place_id = COALESCE($2, place_id),
+       business_name = COALESCE($3, business_name),
+       city = COALESCE($4, city),
+       zip = COALESCE($5, zip),
+       neighborhood = COALESCE($6, neighborhood),
+       updated_at = now()
+     WHERE id = $1`,
+    [id, update.placeId ?? null, update.businessName ?? null, update.city ?? null, update.zip ?? null, update.neighborhood ?? null],
   );
   return rowCount === 1;
 }

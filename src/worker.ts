@@ -1,21 +1,28 @@
 /**
- * Background worker entry point (future Render Background Worker: `node dist/src/worker.js`).
- * Milestone 2 has no job handlers; see src/jobs/worker.ts. Do not deploy a paid worker
- * service until Milestone 3 registers handlers.
+ * Background worker entry point (Render Background Worker: `node dist/src/worker.js`).
  */
-import { ConfigError, loadDbConfig, loadDotEnv } from './config/env';
+import { ConfigError, loadDotEnv, loadWorkerConfig } from './config/env';
 import { createPool } from './db/pool';
+import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { JOB_TYPES } from './jobs/queue';
 import { createWorker, type JobHandler } from './jobs/worker';
+import { createGbpResolver } from './services/gbp-resolver.service';
+import { createPlacesService } from './services/places.service';
 import { createLogger } from './utils/logger';
-
-/** Milestone 3 registers collectors here, e.g. { 'audit.collect': collectAudit }. */
-const handlers: Record<string, JobHandler> = {};
 
 function main(): void {
   loadDotEnv();
-  const config = loadDbConfig();
+  const config = loadWorkerConfig();
   const logger = createLogger({ level: config.logLevel, base: { service: 'rytsense-hvac-audit-worker' } });
   const pool = createPool(config, logger, { applicationName: 'rytsense-hvac-audit-worker', max: 2 });
+
+  const handlers: Record<string, JobHandler> = {
+    [JOB_TYPES.auditCollect]: createAuditCollectHandler({
+      gbpResolver: createGbpResolver(),
+      placesService: createPlacesService({ apiKey: config.googlePlacesApiKey }),
+    }),
+  };
+
   const worker = createWorker({ pool, logger, handlers });
   worker.start();
 

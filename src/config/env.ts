@@ -76,6 +76,10 @@ const appSchema = dbSchema.extend({
   DATAFORSEO_PASSWORD: optionalString,
 });
 
+const workerSchema = dbSchema.extend({
+  GOOGLE_PLACES_API_KEY: optionalString,
+});
+
 export interface DbConfig {
   nodeEnv: NodeEnv;
   databaseUrl: string;
@@ -83,6 +87,10 @@ export interface DbConfig {
   databaseSsl: DatabaseSslMode;
   dbPoolMax: number;
   logLevel: LogLevel;
+}
+
+export interface WorkerConfig extends DbConfig {
+  googlePlacesApiKey: string | undefined;
 }
 
 export interface AppConfig extends DbConfig {
@@ -126,6 +134,16 @@ export function loadDbConfig(env: Env = process.env): DbConfig {
   const parsed = dbSchema.safeParse(env);
   if (!parsed.success) throw new ConfigError(formatIssues(parsed.error));
   return toDbConfig(parsed.data);
+}
+
+/** Config for background worker: database settings plus optional collector API keys. */
+export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
+  const parsed = workerSchema.safeParse(env);
+  if (!parsed.success) throw new ConfigError(formatIssues(parsed.error));
+  return {
+    ...toDbConfig(parsed.data),
+    googlePlacesApiKey: parsed.data.GOOGLE_PLACES_API_KEY,
+  };
 }
 
 /** Parse FRONTEND_ORIGINS into exact origins. Each entry must be a bare origin, no path. */

@@ -6,16 +6,14 @@
  * the worker that holds a job (locked_by) can complete or fail it.
  *
  * Retries: a failed attempt goes back to `queued` with exponential backoff until
- * max_attempts is reached, then becomes `failed`. Jobs left `running` by a crashed worker
- * are returned to the queue by releaseStaleJobs().
- *
- * Milestone 2 only enqueues; no job handlers exist yet (Milestone 3 adds collectors).
+ * max_attempts is reached (or immediately becomes `failed` when `permanent` is true).
+ * Jobs left `running` by a crashed worker are returned to the queue by releaseStaleJobs().
  */
 import type { Queryable } from '../db/pool';
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
-/** Job types created in Milestone 2. Handlers arrive in Milestone 3. */
+/** Background job types. */
 export const JOB_TYPES = {
   auditCollect: 'audit.collect',
 } as const;
@@ -97,23 +95,30 @@ export async function completeJob(db: Queryable, jobId: string, workerId: string
 export const retryDelaySeconds = (attempt: number) => Math.min(30 * 2 ** Math.max(0, attempt - 1), 3600);
 
 /**
- * Record a failed attempt. Requeues with backoff while attempts remain, otherwise marks
- * the job failed. Returns the resulting status, or null if this worker did not hold it.
+ * Record a failed attempt. Requeues with backoff while attempts remain (unless `permanent`
+ * is true), otherwise marks the job failed. Returns the resulting status, or null if this
+ * worker did not hold it.
  */
-export async function failJob(db: Queryable, jobId: string, workerId: string, error: unknown): Promise<JobStatus | null> {
+export async function failJob(
+  db: Queryable,
+  jobId: string,
+  workerId: string,
+  error: unknown,
+  opts: { permanent?: boolean } = {},
+): Promise<JobStatus | null> {
   const message = (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, MAX_ERROR_LENGTH);
   const { rows } = await db.query<{ status: JobStatus }>(
     `UPDATE jobs SET
        last_error = $3,
        locked_by = NULL, locked_at = NULL,
-       status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
-       run_at = CASE WHEN attempts < max_attempts
+       status = CASE WHEN NOT $4 AND attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+       run_at = CASE WHEN NOT $4 AND attempts < max_attempts
                      THEN now() + make_interval(secs => LEAST(30 * power(2, GREATEST(attempts - 1, 0)), 3600))
                      ELSE run_at END,
-       completed_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END
+       completed_at = CASE WHEN NOT $4 AND attempts < max_attempts THEN NULL ELSE now() END
      WHERE id = $1 AND status = 'running' AND locked_by = $2
      RETURNING status`,
-    [jobId, workerId, message],
+    [jobId, workerId, message, opts.permanent ?? false],
   );
   return rows[0]?.status ?? null;
 }
