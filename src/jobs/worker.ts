@@ -49,7 +49,9 @@ export function createWorker(opts: WorkerOptions): Worker {
   const log = opts.logger.child({ workerId });
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> | undefined;
+  let started = false;
   let stopped = false;
+  let stopPromise: Promise<void> | undefined;
 
   async function runJob(job: Job, claimToken: string): Promise<void> {
     const handler = opts.handlers[job.type];
@@ -113,18 +115,41 @@ export function createWorker(opts: WorkerOptions): Worker {
     }, delay);
   }
 
-  return {
+    return {
     tick,
+
     start() {
-      if (!types.length) log.warn('worker started with no job handlers registered; it will only release stale locks');
+      // Prevent multiple polling loops.
+      if (started || stopped) return;
+
+      started = true;
+
+      if (!types.length) {
+        log.warn('worker started with no job handlers registered; it will only release stale locks');
+      }
+
       log.info('worker started', { types });
       schedule(0);
     },
-    async stop() {
+
+    stop() {
+      // All shutdown callers share the same promise.
+      if (stopPromise) return stopPromise;
+
       stopped = true;
-      if (timer) clearTimeout(timer);
-      await running;
-      log.info('worker stopped');
+
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+
+      stopPromise = (async () => {
+        // Wait for the current tick and active job to finish.
+        await running;
+        log.info('worker stopped');
+      })();
+
+      return stopPromise;
     },
   };
 }

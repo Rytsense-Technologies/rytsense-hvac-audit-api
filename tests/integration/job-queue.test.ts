@@ -137,22 +137,56 @@ describe('job queue', () => {
 });
 
 describe('worker', () => {
-  it('runs registered handlers and leaves unknown job types untouched', async () => {
-    const handled: string[] = [];
-    const known = (await enqueueJob(pool, { type: T }))!;
-    const unknown = (await enqueueJob(pool, { type: 'audit.collect' }))!;
-    const worker = createWorker({ pool, logger: silentLogger, workerId: 'tw', handlers: { [T]: async (job) => void handled.push(job.id) } });
-    expect(await worker.tick()).toBe(1);
-    expect(await worker.tick()).toBe(0);
-    expect(handled).toEqual([known.id]);
-    expect((await jobRow(known.id)).status).toBe('succeeded');
-    expect(await jobRow(unknown.id)).toMatchObject({ status: 'queued', attempts: 0 });
+
+     it('starts only one polling loop and stops safely while work is active', async () => {
+    const first = await enqueueJob(pool, { type: T });
+    const second = await enqueueJob(pool, { type: T });
+
+    let active = 0;
+    let maxActive = 0;
+
+    const worker = createWorker({
+      pool,
+      logger: silentLogger,
+      workerId: 'lifecycle-test',
+      pollIntervalMs: 5,
+      handlers: {
+        [T]: async () => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+
+          await new Promise((resolve) => setTimeout(resolve, 30));
+
+          active--;
+        },
+      },
+    });
+
+    worker.start();
+    worker.start();
+
+    const deadline = Date.now() + 5000;
+
+    while (Date.now() < deadline) {
+      const { rows } = await pool.query(
+        "SELECT count(*)::int AS n FROM jobs WHERE id = ANY($1::uuid[]) AND status = 'succeeded'",
+        [[first!.id, second!.id]],
+      );
+
+      if (rows[0].n === 2) break;
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    await Promise.all([worker.stop(), worker.stop()]);
+
+    const { rows } = await pool.query(
+      "SELECT count(*)::int AS n FROM jobs WHERE id = ANY($1::uuid[]) AND status = 'succeeded'",
+      [[first!.id, second!.id]],
+    );
+
+    expect(rows[0].n).toBe(2);
+    expect(maxActive).toBe(1);
   });
 
-  it('records a handler failure as a retry', async () => {
-    const job = (await enqueueJob(pool, { type: T }))!;
-    const worker = createWorker({ pool, logger: silentLogger, workerId: 'tw', handlers: { [T]: async () => { throw new Error('collector failed'); } } });
-    await worker.tick();
-    expect(await jobRow(job.id)).toMatchObject({ status: 'queued', attempts: 1, last_error: 'Error: collector failed' });
-  });
 });

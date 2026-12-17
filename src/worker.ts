@@ -26,13 +26,35 @@ function main(): void {
   const worker = createWorker({ pool, logger, handlers });
   worker.start();
 
+  let shuttingDown = false;
+
   const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
     logger.info('shutting down', { signal });
-    worker
-      .stop()
-      .then(() => pool.end())
-      .then(() => process.exit(0), () => process.exit(1));
+
+    void (async () => {
+      let exitCode = 0;
+
+      try {
+        await worker.stop();
+      } catch (err) {
+        exitCode = 1;
+        logger.error('worker shutdown failed', { err });
+      }
+
+      try {
+        await pool.end();
+      } catch (err) {
+        exitCode = 1;
+        logger.error('database pool shutdown failed', { err });
+      }
+
+      process.exit(exitCode);
+    })();
   };
+
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 }

@@ -6,10 +6,11 @@ import type { IncomingHttpHeaders, RequestOptions } from "node:http";
 import type { LookupFunction } from "node:net";
 
 export interface SafeFetchOptions {
-    timeoutMs?: number;
+     timeoutMs?: number;
     dnsTimeoutMs?: number;
     maxBytes?: number;
     maxRedirects?: number;
+    allowedOrigin?: string;
 }
 
 export interface SafeFetchResult {
@@ -425,6 +426,14 @@ export async function safeFetch(
 
     let currentUrl = validateUrl(input);
 
+const allowedOrigin = options.allowedOrigin
+    ? validateUrl(options.allowedOrigin).origin
+    : null;
+
+if (allowedOrigin && currentUrl.origin !== allowedOrigin) {
+    throw new Error("URL origin does not match allowed origin");
+}
+
     for (let redirectCount = 0; ; redirectCount += 1) {
         const hostname = currentUrl.hostname.replace(/^\[|\]$/g, "");
 
@@ -474,6 +483,12 @@ export async function safeFetch(
         }
 
         // Every redirect is validated and DNS-resolved again before requesting it.
-        currentUrl = validateUrl(nextUrl.toString());
+const validatedNextUrl = validateUrl(nextUrl.toString());
+
+if (allowedOrigin && validatedNextUrl.origin !== allowedOrigin) {
+    throw new Error("Redirect origin does not match allowed origin");
+}
+
+currentUrl = validatedNextUrl;
     }
 }
