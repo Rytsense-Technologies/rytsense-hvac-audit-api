@@ -22,6 +22,8 @@ interface AiPromptsConfig {
 
 const PROMPTS = aiPromptsJson as unknown as AiPromptsConfig;
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** Cap on each provider answer; answers are stored truncated to 4000 characters anyway. */
+const DEFAULT_MAX_OUTPUT_TOKENS = 1024;
 
 export interface AiRunContext {
   businessName: string;
@@ -51,6 +53,7 @@ export interface AiVisibilityServiceOptions {
   perplexityApiKey?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  maxOutputTokens?: number;
   maxRetries?: number;
   sleepImpl?: (ms: number) => Promise<void>;
 }
@@ -184,6 +187,7 @@ async function queryOpenAiCompatible(params: {
   promptText: string;
   fetchImpl: typeof fetch;
   timeoutMs: number;
+  maxOutputTokens: number;
 }): Promise<{ text: string; model: string; citations: string[] }> {
   const res = await params.fetchImpl(params.url, {
     method: 'POST',
@@ -196,6 +200,7 @@ async function queryOpenAiCompatible(params: {
       model: params.model,
       messages: [{ role: 'user', content: params.promptText }],
       temperature: 0.2,
+      max_tokens: params.maxOutputTokens,
     }),
   });
   if (!res.ok) {
@@ -220,6 +225,7 @@ async function queryGemini(params: {
   promptText: string;
   fetchImpl: typeof fetch;
   timeoutMs: number;
+  maxOutputTokens: number;
 }): Promise<{ text: string; model: string; citations: string[] }> {
   const model = 'gemini-flash-lite-latest';
   const res = await params.fetchImpl(
@@ -233,6 +239,7 @@ async function queryGemini(params: {
       },
       body: JSON.stringify({
         contents: [{ parts: [{ text: params.promptText }] }],
+        generationConfig: { maxOutputTokens: params.maxOutputTokens },
       }),
     },
   );
@@ -250,6 +257,7 @@ async function queryGemini(params: {
 export function createAiVisibilityService(opts: AiVisibilityServiceOptions = {}): AiVisibilityService {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxOutputTokens = opts.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
   const maxRetries = Math.min(Math.max(opts.maxRetries ?? 2, 0), 2);
   const sleepImpl = opts.sleepImpl ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
@@ -269,6 +277,7 @@ export function createAiVisibilityService(opts: AiVisibilityServiceOptions = {})
         promptText,
         fetchImpl,
         timeoutMs,
+        maxOutputTokens,
       });
     }
     if (engine === 'Perplexity') {
@@ -279,9 +288,10 @@ export function createAiVisibilityService(opts: AiVisibilityServiceOptions = {})
         promptText,
         fetchImpl,
         timeoutMs,
+        maxOutputTokens,
       });
     }
-    return queryGemini({ apiKey, promptText, fetchImpl, timeoutMs });
+    return queryGemini({ apiKey, promptText, fetchImpl, timeoutMs, maxOutputTokens });
   }
 
   async function runEnginePrompt(engine: AiEngine, promptText: string): Promise<{ text: string; model: string; citations: string[] }> {
