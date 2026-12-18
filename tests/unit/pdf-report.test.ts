@@ -359,6 +359,8 @@ describe('GET /api/v1/reports/pdf endpoint', () => {
     expect(res.headers['content-type']).toMatch(/application\/json/);
     expect(res.body.success).toBe(false);
     expect(res.body.error.code).toBe('internal_error');
+    // NODE_ENV=test is not development, so no stack or internal message is sent.
+    expect(res.body.debug).toBeUndefined();
   });
 
   it('documents GET /api/v1/reports/pdf in OpenAPI spec', async () => {
