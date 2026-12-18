@@ -24,11 +24,16 @@ describe('landing page contract', () => {
     expect(parseAuditSubmission(body).ok).toBe(true);
   });
 
-  it('stores the consent wording exactly as shown next to the checkbox', () => {
+  it('the reference page consent wording is the previous version', () => {
     const label = /<label class="consent"><input type="checkbox" id="consent" name="consent">([\s\S]*?)<\/label>/.exec(form);
     expect(label).not.toBeNull();
-    expect(text(label![1]!)).toBe(CONSENT_TEXT);
+    expect(text(label![1]!)).toBe('I agree Rytsense may email and call me about my audit. See our privacy policy.');
     expect(label![1]).toContain(`href="${CONSENT_PRIVACY_URL}"`);
+  });
+
+  it('stores the consent wording exactly as shown next to the live page checkbox', () => {
+    // rytsense-site-nextjs app/(site)/hvac/free-seo-audit/bodyHtml.js (Dec 2026), label for="audit-consent".
+    expect(CONSENT_TEXT).toBe('I agree that Rytsense may contact me by email and phone about my free HVAC audit request.');
   });
 
   it('uses the page\'s hidden source value and thank-you text', () => {

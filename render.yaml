@@ -32,6 +32,28 @@ services:
         sync: false # optional: Neon direct connection string
       - key: LOG_LEVEL
         value: info
+      # Instant website report + Google Sheet mirror (feat/instant-website-report). All optional.
+      - key: GOOGLE_PAGESPEED_API_KEY
+        sync: false # Google PageSpeed Insights API key for Mobile & Desktop Lighthouse audits
+      - key: PAGESPEED_API_KEY
+        sync: false # Legacy alias for GOOGLE_PAGESPEED_API_KEY
+      - key: LEAD_SHEET_WEBHOOK_URL
+        sync: false # the existing shared Google Apps Script /exec URL; empty = no Sheet mirror. Install docs/apps-script/hvacAuditDedupe.gs first.
+      - key: REPORT_TTL_DAYS
+        value: "30" # maximum 30; expired previews are purged hourly
+      - key: RATE_LIMIT_REPORT_MAX
+        value: "300" # report polls per IP per window, separate from the shared API limit
+      # Optional enrichment, AI visibility, and admin review keys (Milestone 3+). Never commit values.
+      - key: GOOGLE_PLACES_API_KEY
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PERPLEXITY_API_KEY
+        sync: false
 
   # Milestone 3 (paid service; do not enable without approval):
   # - type: worker

@@ -57,7 +57,7 @@ export function testAppSettings(overrides: Partial<AppSettings> = {}): AppSettin
   };
 }
 
-export async function countRows(pool: Pool, table: 'leads' | 'audits' | 'jobs' | 'audit_status_events'): Promise<number> {
+export async function countRows(pool: Pool, table: 'leads' | 'audits' | 'jobs' | 'audit_status_events' | 'reports' | 'check_results'): Promise<number> {
   const { rows } = await pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${table}`);
   return Number(rows[0]?.n);
 }

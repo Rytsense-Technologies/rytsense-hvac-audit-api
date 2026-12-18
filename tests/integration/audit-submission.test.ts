@@ -53,7 +53,9 @@ describe('valid submission', () => {
 
     expect(await countRows(pool, 'leads')).toBe(1);
     expect(await countRows(pool, 'audits')).toBe(1);
-    expect(await countRows(pool, 'jobs')).toBe(1);
+    // audit.collect (Google profile) + audit.website (instant preview); no sheet job unless configured.
+    expect(await countRows(pool, 'jobs')).toBe(2);
+    expect(await countRows(pool, 'reports')).toBe(1);
   });
 
   it('stores the lead and audit exactly as specified', async () => {
@@ -139,7 +141,11 @@ describe('validation', () => {
     ['missing consent', { consent: undefined }, 'consent', MESSAGES.consentRequired],
     ['false consent', { consent: false }, 'consent', MESSAGES.consentRequired],
     ['consent as a non-boolean string', { consent: 'yes please' }, 'consent', MESSAGES.checkboxInvalid],
-    ['company name supplied', { company: 'Northside' }, 'company', MESSAGES.companyNotAccepted],
+    ['company name over 200 characters', { company: 'x'.repeat(201) }, 'company', MESSAGES.companyInvalid],
+    ['qualifier that is not text', { business_type: 42 }, 'business_type', MESSAGES.qualifierInvalid],
+    ['stale consent version', { consent_version: 'hvac-free-audit-landing-2026-12' }, 'consent_version', MESSAGES.consentVersionMismatch],
+    ['consent time that is not ISO', { consent_at: 'yesterday' }, 'consent_at', MESSAGES.consentAtInvalid],
+    ['consent time far in the future', { consent_at: '2099-01-01T00:00:00.000Z' }, 'consent_at', MESSAGES.consentAtInvalid],
     ['wrong source', { source: 'newsletter' }, 'source', MESSAGES.sourceInvalid],
   ];
 
@@ -210,14 +216,20 @@ describe('transactions', () => {
 });
 
 describe('duplicate requests', () => {
-  it('the same Idempotency-Key returns the original audit without creating another', async () => {
+  it('the same Idempotency-Key returns the original audit without creating another, with fresh tokens', async () => {
     const key = 'b4c1d2e3-0000-4000-8000-000000000001';
-    const first = await post(validBody(), { 'Idempotency-Key': key });
-    const second = await post(validBody(), { 'Idempotency-Key': key });
+    const body = validBody();
+    const first = await post(body, { 'Idempotency-Key': key });
+    const second = await post(body, { 'Idempotency-Key': key });
     expect(first.status).toBe(201);
     expect(second.status).toBe(200);
     expect(second.body.data).toMatchObject({ auditId: first.body.data.auditId, duplicate: true, status: 'new' });
-    expect(second.body.data.statusToken).toBeUndefined();
+    // Token recovery: a replay is how a browser that lost the first response gets back in.
+    expect(second.body.data.statusToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(second.body.data.statusToken).not.toBe(first.body.data.statusToken);
+    const status = (t: string) => request(app).get(`/api/v1/audits/${first.body.data.auditId}/status`).set('Authorization', `Bearer ${t}`);
+    expect((await status(second.body.data.statusToken)).status).toBe(200);
+    expect((await status(first.body.data.statusToken)).status).toBe(404); // replaced
     expect(await countRows(pool, 'leads')).toBe(1);
     expect(await countRows(pool, 'audits')).toBe(1);
   });

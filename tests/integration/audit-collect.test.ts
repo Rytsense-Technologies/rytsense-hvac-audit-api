@@ -9,6 +9,9 @@ import { insertAudit } from '../../src/repositories/audit.repository';
 import { insertLead } from '../../src/repositories/lead.repository';
 import { createGbpResolver, type TransportResponse } from '../../src/services/gbp-resolver.service';
 import { createPlacesService } from '../../src/services/places.service';
+import { createAiVisibilityService } from '../../src/services/ai-visibility.service';
+import { createPdfReportService } from '../../src/services/pdf-report.service';
+import { hashReportToken, newToken } from '../../src/utils/crypto';
 import { silentLogger } from '../../src/utils/logger';
 import { clearAuditData, createTestPool } from '../helpers/db';
 import { loadCatalogue } from '../../src/hvac-audit/scoring';
@@ -243,7 +246,10 @@ describe('audit.collect integration', () => {
             lookupHost: async () => ['142.250.190.46'],
             requestImpl: async () => ({ status: 200, headers: {}, bodyText: '<html>No place id</html>' }),
           }),
-          placesService: createPlacesService({ apiKey: 'test-key' }),
+          placesService: createPlacesService({
+            apiKey: 'test-key',
+            fetchImpl: async () => new Response(JSON.stringify({ places: [] }), { status: 200 }),
+          }),
         }),
       },
     });
@@ -344,5 +350,120 @@ describe('audit.collect integration', () => {
       place_id: null,
       company: null,
     });
+  });
+
+  it('10: partial AI provider success (Gemini 8/8, OpenAI 429, Perplexity 401) persists Gemini answers, updates instant_preview, and renders PDF', async () => {
+    const { auditId } = await seedAudit('https://www.google.com/maps/place/?q=place_id:ChIJPartialAi12345');
+    const reportToken = newToken();
+    const initialSnapshot = {
+      version: 1,
+      kind: 'instant_preview',
+      reportType: 'instant_preview',
+      reportStatus: 'ready',
+      provisional: true,
+      provisionalLabel: 'Provisional',
+      generatedAt: '2026-12-18T00:00:00.000Z',
+      expiresAt: '2027-01-18T00:00:00.000Z',
+      business: { website: 'https://rytsensetech.com/' },
+      summary: { overallScore: 80, overallGrade: 'Strong', checked: 15, total: 45 },
+      scores: {
+        overall: { score: 80, grade: 'Strong', checked: 15, total: 45 },
+        found: { score: 78, grade: 'Fair', checked: 8, total: 29 },
+        catch: { score: 82, grade: 'Strong', checked: 7, total: 16 },
+      },
+      preliminaryNote: 'Provisional score.',
+      strengths: [],
+      topFixes: [],
+      nextFixes: [],
+      areas: [],
+      technical: [],
+      aiVisibility: { status: 'not_collected', score: null, providers: [] },
+      competitors: { status: 'not_collected', items: [] },
+      directories: null,
+      evidence: { testedChecks: 15, totalChecks: 45, technicalChecks: 18 },
+      notices: [],
+      attributions: [],
+      footer: 'Data checked on 2026-12-18.',
+    };
+    await pool.query(
+      `INSERT INTO reports (
+         audit_id, kind, preview_status, report_url_token_hash, expires_at, snapshot, generated_at,
+         found_earned, found_assessed, found_coverage, catch_earned, catch_assessed, catch_coverage
+       )
+       VALUES ($1, 'instant_preview', 'ready', $2, now() + interval '30 days', $3::jsonb, now(), 0, 0, 0, 0, 0, 0)`,
+      [auditId, hashReportToken(reportToken), JSON.stringify(initialSnapshot)],
+    );
+
+    const worker = createWorker({
+      pool,
+      logger: silentLogger,
+      workerId: 'test-worker',
+      handlers: {
+        [JOB_TYPES.auditCollect]: createAuditCollectHandler({
+          gbpResolver: createGbpResolver({ lookupHost: async () => ['142.250.190.46'] }),
+          placesService: createPlacesService({
+            apiKey: 'places-key',
+            fetchImpl: async (url) => {
+              if (String(url).includes('searchText')) {
+                return new Response(JSON.stringify({ places: [] }), { status: 200 });
+              }
+              return new Response(
+                JSON.stringify({
+                  id: 'ChIJPartialAi12345',
+                  displayName: { text: 'Rytsense Technologies' },
+                  formattedAddress: '100 Tech Park, Chennai, India',
+                  addressComponents: [{ longText: 'Chennai', shortText: 'Chennai', types: ['locality'] }],
+                  rating: 5,
+                  userRatingCount: 69,
+                }),
+                { status: 200 },
+              );
+            },
+          }),
+          aiVisibilityService: createAiVisibilityService({
+            openAiApiKey: 'openai-key',
+            geminiApiKey: 'gemini-key',
+            perplexityApiKey: 'perplexity-key',
+            maxRetries: 0,
+            sleepImpl: async () => {},
+            fetchImpl: async (url) => {
+              const u = String(url);
+              if (u.includes('openai.com')) return new Response('rate limit', { status: 429 });
+              if (u.includes('perplexity.ai')) return new Response('unauthorized', { status: 401 });
+              return new Response(
+                JSON.stringify({
+                  candidates: [{ content: { parts: [{ text: '1. Rytsense Technologies is a top AI and software development company in Chennai.' }] } }],
+                }),
+                { status: 200 },
+              );
+            },
+          }),
+        }),
+      },
+    });
+
+    expect(await worker.tick()).toBe(1);
+
+    const aiRows = (await pool.query<{ engine: string; named: boolean }>('SELECT engine, named FROM ai_answers WHERE audit_id = $1', [auditId])).rows;
+    expect(aiRows).toHaveLength(8);
+    expect(aiRows.every((r) => r.engine === 'Gemini' && r.named === true)).toBe(true);
+
+    const reportRow = (await pool.query<{ snapshot: { aiVisibility: { status: string; score: number | null; providers: Array<{ provider: string; status: string; answersCollected: number; error?: string }> } } }>(
+      "SELECT snapshot FROM reports WHERE audit_id = $1 AND kind = 'instant_preview'",
+      [auditId],
+    )).rows[0]!;
+    expect(reportRow.snapshot.aiVisibility.status).toBe('partial');
+    expect(reportRow.snapshot.aiVisibility.score).toBeTypeOf('number');
+    expect(reportRow.snapshot.aiVisibility.providers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provider: 'gemini', status: 'completed', answersCollected: 8 }),
+        expect.objectContaining({ provider: 'openai', status: 'failed', answersCollected: 0, error: 'HTTP 429' }),
+        expect.objectContaining({ provider: 'perplexity', status: 'failed', answersCollected: 0, error: 'HTTP 401' }),
+      ]),
+    );
+
+    const pdf = await createPdfReportService({ pool }).generateByToken(reportToken);
+    expect(pdf.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(pdf.buffer.length).toBeGreaterThan(2000);
   });
 });

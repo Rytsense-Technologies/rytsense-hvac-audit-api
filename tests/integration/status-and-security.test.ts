@@ -205,7 +205,12 @@ describe('headers and errors', () => {
     const prod = createApp({ config: testAppSettings({ nodeEnv: 'production' }), pool, logger: silentLogger, auditService: failing });
     const res = await request(prod).post('/api/v1/audits').set('Content-Type', 'application/json').send(JSON.stringify(validBody()));
     expect(res.status).toBe(500);
-    expect(res.body).toEqual({ success: false, message: 'Something went wrong on our side. Please try again.', requestId: expect.any(String) });
+    expect(res.body).toEqual({
+      success: false,
+      message: 'Something went wrong on our side. Please try again.',
+      error: { code: 'internal_error', message: 'Something went wrong on our side. Please try again.' },
+      requestId: expect.any(String),
+    });
     expect(JSON.stringify(res.body)).not.toMatch(/secret_table|postgres|stack/);
   });
 });

@@ -149,4 +149,27 @@ describe('createPlacesService', () => {
     });
     expect(await oversizedSvc.getPlaceDetails('ChIJN1t_tDeuEmsRUsoyG83frY4')).toMatchObject({ status: 'response_too_large' });
   });
+
+  it('uses categoryQuery for searchLocalRivals so non-HVAC businesses do not query HVAC contractors', async () => {
+    let seenBody = '';
+    const svc = createPlacesService({
+      apiKey: 'k-test',
+      fetchImpl: async (_url, init) => {
+        seenBody = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({
+            places: [{ id: 'ChIJRival123456', displayName: { text: 'Acme AI Labs' }, rating: 4.7, userRatingCount: 42 }],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const res = await svc.searchLocalRivals!({
+      city: 'Chennai',
+      excludePlaceId: 'ChIJOwn123456',
+      categoryQuery: 'software development company',
+    });
+    expect(res.status).toBe('ok');
+    expect(JSON.parse(seenBody).textQuery).toBe('software development company in Chennai');
+  });
 });

@@ -1,4 +1,4 @@
-﻿import { lookup } from "node:dns/promises";
+import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -6,11 +6,21 @@ import type { IncomingHttpHeaders, RequestOptions } from "node:http";
 import type { LookupFunction } from "node:net";
 
 export interface SafeFetchOptions {
-     timeoutMs?: number;
+    timeoutMs?: number;
     dnsTimeoutMs?: number;
     maxBytes?: number;
     maxRedirects?: number;
     allowedOrigin?: string;
+    /** Like allowedOrigin, but any of several origins (e.g. the site with and without www). */
+    allowedOrigins?: readonly string[];
+    /** Response content types to accept (lower case, no parameters). Default: HTML only. */
+    allowedContentTypes?: readonly string[];
+    /** HTTP method (default GET). HEAD skips body/encoding rejection so compression headers can be probed safely. */
+    method?: "GET" | "HEAD";
+    /** Accept-Encoding header (default 'identity'). */
+    acceptEncoding?: string;
+    /** When true, reads headers only and aborts body immediately (safe for compression header probing). */
+    headersOnly?: boolean;
 }
 
 export interface SafeFetchResult {
@@ -18,6 +28,7 @@ export interface SafeFetchResult {
     statusCode: number;
     headers: IncomingHttpHeaders;
     body: Buffer;
+    redirectCount?: number;
 }
 
 export interface SafeFetchDependencies {
@@ -27,6 +38,10 @@ export interface SafeFetchDependencies {
         pinnedIp: string,
         timeoutMs: number,
         maxBytes: number,
+        allowedContentTypes?: readonly string[],
+        method?: "GET" | "HEAD",
+        acceptEncoding?: string,
+        headersOnly?: boolean,
     ) => Promise<SafeFetchResult>;
 }
 
@@ -34,6 +49,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_DNS_TIMEOUT_MS = 3_000;
 const DEFAULT_MAX_BYTES = 1_000_000;
 const DEFAULT_MAX_REDIRECTS = 5;
+const DEFAULT_CONTENT_TYPES: readonly string[] = ["text/html", "application/xhtml+xml"];
 
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 
@@ -229,6 +245,10 @@ export function requestOncePinned(
     pinnedIp: string,
     timeoutMs: number,
     maxBytes: number,
+    allowedContentTypes: readonly string[] = DEFAULT_CONTENT_TYPES,
+    method: "GET" | "HEAD" = "GET",
+    acceptEncoding = "identity",
+    headersOnly = false,
 ): Promise<SafeFetchResult> {
     return new Promise((resolve, reject) => {
         const hostname = url.hostname.replace(/^\[|\]$/g, "");
@@ -271,12 +291,12 @@ export function requestOncePinned(
                     ? 443
                     : 80,
             path: `${url.pathname}${url.search}`,
-            method: "GET",
+            method,
             agent: false,
             headers: {
                 "User-Agent": "Rytsense-HVAC-Audit/1.0",
                 Accept: "text/html,application/xhtml+xml",
-                "Accept-Encoding": "identity",
+                "Accept-Encoding": acceptEncoding,
                 Connection: "close",
             },
             lookup: lookupPinned,
@@ -302,6 +322,17 @@ export function requestOncePinned(
             if (statusCode < 200 || statusCode >= 300) {
                 res.resume();
                 finish(new Error(`Website returned HTTP ${statusCode}`));
+                return;
+            }
+
+            if (method === "HEAD" || headersOnly) {
+                res.destroy();
+                finish(undefined, {
+                    url: url.toString(),
+                    statusCode,
+                    headers: res.headers,
+                    body: Buffer.alloc(0),
+                });
                 return;
             }
 
@@ -338,10 +369,7 @@ export function requestOncePinned(
                 .trim()
                 .toLowerCase();
 
-            if (
-                contentType !== "text/html" &&
-                contentType !== "application/xhtml+xml"
-            ) {
+            if (!allowedContentTypes.includes(contentType)) {
                 res.resume();
                 finish(
                     new Error(`Unsupported content type: ${contentType || "missing"}`),
@@ -426,13 +454,14 @@ export async function safeFetch(
 
     let currentUrl = validateUrl(input);
 
-const allowedOrigin = options.allowedOrigin
-    ? validateUrl(options.allowedOrigin).origin
-    : null;
+    const allowed = new Set<string>();
+    if (options.allowedOrigin) allowed.add(validateUrl(options.allowedOrigin).origin);
+    for (const o of options.allowedOrigins ?? []) allowed.add(validateUrl(o).origin);
+    const originAllowed = (u: URL) => allowed.size === 0 || allowed.has(u.origin);
 
-if (allowedOrigin && currentUrl.origin !== allowedOrigin) {
-    throw new Error("URL origin does not match allowed origin");
-}
+    if (!originAllowed(currentUrl)) {
+        throw new Error("URL origin does not match allowed origin");
+    }
 
     for (let redirectCount = 0; ; redirectCount += 1) {
         const hostname = currentUrl.hostname.replace(/^\[|\]$/g, "");
@@ -447,7 +476,16 @@ if (allowedOrigin && currentUrl.origin !== allowedOrigin) {
         const requestTimeout = remainingTime(deadline);
 
         const result = await withTimeout(
-            requester(currentUrl, pinnedIp, requestTimeout, maxBytes),
+            requester(
+                currentUrl,
+                pinnedIp,
+                requestTimeout,
+                maxBytes,
+                options.allowedContentTypes ?? DEFAULT_CONTENT_TYPES,
+                options.method,
+                options.acceptEncoding,
+                options.headersOnly,
+            ),
             requestTimeout,
             "Website request timed out",
         );
@@ -457,7 +495,7 @@ if (allowedOrigin && currentUrl.origin !== allowedOrigin) {
         }
 
         if (!REDIRECT_CODES.has(result.statusCode)) {
-            return result;
+            return { ...result, redirectCount };
         }
 
         if (redirectCount >= maxRedirects) {
@@ -485,9 +523,9 @@ if (allowedOrigin && currentUrl.origin !== allowedOrigin) {
         // Every redirect is validated and DNS-resolved again before requesting it.
 const validatedNextUrl = validateUrl(nextUrl.toString());
 
-if (allowedOrigin && validatedNextUrl.origin !== allowedOrigin) {
-    throw new Error("Redirect origin does not match allowed origin");
-}
+        if (!originAllowed(validatedNextUrl)) {
+            throw new Error("Redirect origin does not match allowed origin");
+        }
 
 currentUrl = validatedNextUrl;
     }

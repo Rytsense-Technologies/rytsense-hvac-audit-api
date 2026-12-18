@@ -325,9 +325,13 @@ describe('createGbpResolver', () => {
 
     expect(await resolver.resolve(null)).toMatchObject({ status: 'manual_review', reason: 'missing_gbp_link' });
     expect(await resolver.resolve('https://evil.example/maps')).toMatchObject({ status: 'manual_review', reason: 'invalid_gbp_url' });
-    expect(await resolver.resolve('https://www.google.com/maps/place/Northside+Heating/@39.9,-83.0,15z')).toMatchObject({
+    expect(await resolver.resolve('https://maps.app.goo.gl/Unknown123')).toMatchObject({
       status: 'manual_review',
       reason: 'place_id_not_found',
+    });
+    expect(await resolver.resolve('https://www.google.com/maps/place/Northside+Heating/@39.9,-83.0,15z')).toMatchObject({
+      status: 'needs_places_lookup',
+      hints: { businessName: 'Northside Heating', latitude: 39.9, longitude: -83.0 },
     });
   });
 });

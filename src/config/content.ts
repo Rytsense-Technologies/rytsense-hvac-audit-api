@@ -10,10 +10,12 @@
  * points to CONSENT_PRIVACY_URL). Note it covers email and calls, not text messages:
  * nothing may send SMS to a lead on the strength of this consent.
  */
-export const CONSENT_TEXT = 'I agree Rytsense may email and call me about my audit. See our privacy policy.';
+// Dec 2026: the live page's checkbox (rytsensetech.com/hvac/free-seo-audit/), copied verbatim.
+// Previous wording (version hvac-free-audit-landing-2026-12): 'I agree Rytsense may email and call me about my audit. See our privacy policy.'
+export const CONSENT_TEXT = 'I agree that Rytsense may contact me by email and phone about my free HVAC audit request.';
 export const CONSENT_PRIVACY_URL = 'https://www.rytsensetech.com/privacy-policy/';
 /** Identifies this exact wording. Bump when CONSENT_TEXT changes. */
-export const CONSENT_VERSION = 'hvac-free-audit-landing-2026-12';
+export const CONSENT_VERSION = 'hvac-audit-v1-2026-12-17';
 /** Channels this consent covers. Used by future email/call code; SMS is deliberately absent. */
 export const CONSENT_CHANNELS = ['email', 'call'] as const;
 

@@ -4,14 +4,44 @@
  * Render Free Web Service: one process, one database pool.
  */
 import { createApp } from './app';
-import { ConfigError, loadConfig, loadDotEnv } from './config/env';
+import { ConfigError, loadConfig, loadDotEnv, type AppConfig } from './config/env';
 import { createPool } from './db/pool';
 import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
+import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
+import { createLeadSheetService } from './services/lead-sheet.service';
+import { createPageSpeedService } from './services/pagespeed.service';
+import { startMaintenance, type Maintenance } from './jobs/maintenance';
 import { JOB_TYPES } from './jobs/queue';
 import { createWorker, type JobHandler } from './jobs/worker';
 import { createGbpResolver } from './services/gbp-resolver.service';
 import { createPlacesService } from './services/places.service';
+import { createAiReadinessService } from './services/ai-readiness.service';
+import { createAiVisibilityService } from './services/ai-visibility.service';
 import { createLogger } from './utils/logger';
+
+export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, JobHandler> {
+  return {
+    [JOB_TYPES.auditCollect]: createAuditCollectHandler({
+      gbpResolver: createGbpResolver(),
+      placesService: createPlacesService({
+        apiKey: config.integrations.googlePlacesApiKey,
+      }),
+      aiVisibilityService: createAiVisibilityService({
+        openAiApiKey: config.integrations.openAiApiKey,
+        geminiApiKey: config.integrations.geminiApiKey,
+        perplexityApiKey: config.integrations.perplexityApiKey,
+      }),
+    }),
+    [JOB_TYPES.auditWebsite]: createAuditWebsiteHandler({
+      pageSpeed: createPageSpeedService({ apiKey: config.integrations.pagespeedApiKey }),
+      aiReadiness: createAiReadinessService({ geminiApiKey: config.integrations.geminiApiKey }),
+    }),
+    [JOB_TYPES.leadSheetSync]: createLeadSheetHandler({
+      sheet: createLeadSheetService({ url: config.leadSheetWebhookUrl }),
+    }),
+  };
+}
 
 function main(): void {
   loadDotEnv();
@@ -25,18 +55,12 @@ function main(): void {
   // Shared PostgreSQL pool for API and worker.
   const pool = createPool(config, logger);
 
-  const handlers: Record<string, JobHandler> = {
-    [JOB_TYPES.auditCollect]: createAuditCollectHandler({
-      gbpResolver: createGbpResolver(),
-      placesService: createPlacesService({
-        apiKey: config.integrations.googlePlacesApiKey,
-      }),
-    }),
-  };
+  const handlers = buildEmbeddedWorkerHandlers(config);
 
   const worker = createWorker({ pool, logger, handlers });
 
   const app = createApp({ config, pool, logger });
+  let maintenance: Maintenance | undefined;
 
   const server = app.listen(config.port, () => {
     logger.info('api listening', {
@@ -47,6 +71,7 @@ function main(): void {
 
     worker.start();
     logger.info('embedded job worker started');
+    maintenance = startMaintenance({ pool, logger });
   });
 
   let closing = false;
@@ -56,6 +81,7 @@ function main(): void {
     closing = true;
 
     logger.info('shutting down', { signal });
+    maintenance?.stop();
 
     const force = setTimeout(() => {
       logger.error('graceful shutdown timed out');
@@ -102,13 +128,15 @@ function main(): void {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(
-    err instanceof ConfigError
-      ? err.message
-      : `API failed to start: ${err instanceof Error ? err.message : String(err)}`,
-  );
-  process.exit(1);
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error(
+      err instanceof ConfigError
+        ? err.message
+        : `API failed to start: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    process.exit(1);
+  }
 }

@@ -112,3 +112,27 @@ export async function upsertCheckResults(
 
   return items.length;
 }
+
+export interface StoredCheckResultRow {
+  audit_id: string;
+  catalogue_version: string;
+  check_id: string;
+  raw_value: unknown;
+  status: 'Pass' | 'Partial' | 'Fail' | 'Not checked';
+  factor: string | null;
+  earned: string;
+  assessed: string;
+  lost: string;
+  source: CheckResultSource;
+  evidence: CheckResultEvidence;
+  updated_by: string | null;
+}
+
+export async function findCheckResultsByAuditId(db: Queryable, auditId: string): Promise<StoredCheckResultRow[]> {
+  const { rows } = await db.query<StoredCheckResultRow>(
+    `SELECT audit_id, catalogue_version, check_id, raw_value, status, factor, earned, assessed, lost, source, evidence, updated_by
+     FROM check_results WHERE audit_id = $1 ORDER BY check_id`,
+    [auditId],
+  );
+  return rows;
+}

@@ -26,12 +26,25 @@ export type GbpManualReviewReason =
 
 export type GbpTransientReason = 'timeout' | 'network_error' | 'rate_limited' | 'upstream_5xx';
 
+export interface MapsPlaceHints {
+  businessName: string;
+  latitude: number | null;
+  longitude: number | null;
+  cidHex: string | null;
+  kgId: string | null;
+}
+
 export type GbpResolutionResult =
   | {
       status: 'resolved';
       resolvedUrl: string;
       placeId: string;
       source: 'url' | 'html';
+    }
+  | {
+      status: 'needs_places_lookup';
+      resolvedUrl: string;
+      hints: MapsPlaceHints;
     }
   | {
       status: 'manual_review';
@@ -71,7 +84,30 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_REDIRECTS = 5;
 const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024; // 256 KB
 const PLACE_ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
-const HTML_PLACE_ID_RE = /(?:query_place_id|place_id)["']?\s*[:=]\s*["']?(ChIJ[A-Za-z0-9_-]{10,196})/;
+const HTML_PLACE_ID_RE = /(?:query_place_id|place_id|placeId|data-pid)["']?\s*[:=]\s*["']?(ChIJ[A-Za-z0-9_-]{10,196})/;
+const GOOGLE_HOST_RE = /^(?:www\.|maps\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$/;
+
+/**
+ * Validates redirect destinations during GBP short-link resolution.
+ * More permissive than `normalizeGbpLink()` (which validates initial user input)
+ * so legitimate Google redirects such as `share.google` -> `www.google.com/search?kgmid=...`
+ * or `maps.google.com/?cid=...` succeed while unrelated Google paths (`/accounts/`, `/drive/`)
+ * and all non-Google hosts remain strictly rejected.
+ */
+export function isApprovedGbpRedirectUrl(url: URL): boolean {
+  if (normalizeGbpLink(url.toString()) !== null) return true;
+  const host = url.hostname.toLowerCase();
+  if (!GOOGLE_HOST_RE.test(host)) return false;
+
+  const path = url.pathname;
+  if (path === '/search' && url.search.length > 1) return true;
+  if (path === '/viewer/place' && url.search.length > 1) return true;
+  if (path === '/localservices' || path.startsWith('/localservices/')) return true;
+  if (host.startsWith('maps.google.') && path === '/' && (url.searchParams.has('cid') || url.searchParams.has('place_id') || url.searchParams.has('q'))) {
+    return true;
+  }
+  return false;
+}
 
 class SsrfBlockedError extends Error {
   constructor(message: string) {
@@ -418,6 +454,60 @@ export function extractPlaceIdFromUrl(rawUrl: string): string | null {
   return null;
 }
 
+/**
+ * Extract structured business hints (name, coordinates, CID, `/g/...` identifier)
+ * from a Google Maps `/maps/place/...` URL. Never treats CID or `/g/...` as a Place ID.
+ */
+export function extractMapsHintsFromUrl(rawUrl: string): MapsPlaceHints | null {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  if (!GOOGLE_HOST_RE.test(u.hostname.toLowerCase())) return null;
+  const placeMatch = /\/maps\/place\/([^/@]+)/.exec(u.pathname);
+  if (!placeMatch?.[1]) return null;
+
+  let decodedName: string;
+  try {
+    decodedName = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
+  } catch {
+    return null;
+  }
+  if (!decodedName) return null;
+
+  let latitude: number | null = null;
+  let longitude: number | null = null;
+
+  const pinMatch = /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/.exec(rawUrl);
+  const atMatch = /\/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(u.pathname);
+  const coordSource = pinMatch ?? atMatch;
+  if (coordSource?.[1] && coordSource[2]) {
+    const lat = Number(coordSource[1]);
+    const lng = Number(coordSource[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      latitude = lat;
+      longitude = lng;
+    }
+  }
+
+  const cidMatch = /!1s0x[0-9a-f]+:(0x[0-9a-f]+)/i.exec(rawUrl);
+  const cidHex = cidMatch?.[1]?.toLowerCase() ?? null;
+
+  const kgMatch = /(?:!16s%2Fg%2F|!16s\/g\/|\/g\/)([A-Za-z0-9_-]+)/i.exec(rawUrl);
+  const kgId = kgMatch?.[1] ? `/g/${kgMatch[1]}` : null;
+
+  return {
+    businessName: decodedName,
+    latitude,
+    longitude,
+    cidHex,
+    kgId,
+  };
+}
+
 function extractPlaceIdFromHtml(html: string): string | null {
   const match = html.match(HTML_PLACE_ID_RE);
   if (match?.[1] && PLACE_ID_RE.test(match[1])) return match[1];
@@ -551,16 +641,16 @@ export function createGbpResolver(opts: GbpResolverOptions = {}): GbpResolver {
           return { status: 'manual_review', reason: nextCheck.reason, resolvedUrl: nextUrl.toString(), detail: nextCheck.detail };
         }
 
-        const approvedNext = normalizeGbpLink(nextUrl.toString());
-        if (!approvedNext) {
+        if (!isApprovedGbpRedirectUrl(nextCheck.url)) {
           return {
             status: 'manual_review',
             reason: 'unexpected_redirect_host',
-            resolvedUrl: nextUrl.toString(),
-            detail: `Redirect target is not an approved Google Maps URL: ${nextUrl.hostname}`,
+            resolvedUrl: nextCheck.url.toString(),
+            detail: `Redirect target is not an approved Google Business Profile URL: ${nextCheck.url.hostname}${nextCheck.url.pathname}`,
           };
         }
 
+        const approvedNext = nextCheck.url.toString();
         const placeIdFromRedirect = extractPlaceIdFromUrl(approvedNext);
         if (placeIdFromRedirect) {
           return { status: 'resolved', resolvedUrl: approvedNext, placeId: placeIdFromRedirect, source: 'url' };
@@ -587,6 +677,11 @@ export function createGbpResolver(opts: GbpResolverOptions = {}): GbpResolver {
       const placeIdFromBody = extractPlaceIdFromHtml(response.bodyText);
       if (placeIdFromBody) {
         return { status: 'resolved', resolvedUrl: currentUrl, placeId: placeIdFromBody, source: 'html' };
+      }
+
+      const hints = extractMapsHintsFromUrl(currentUrl);
+      if (hints) {
+        return { status: 'needs_places_lookup', resolvedUrl: currentUrl, hints };
       }
 
       return {

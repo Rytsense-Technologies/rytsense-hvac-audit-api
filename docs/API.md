@@ -2,6 +2,8 @@
 
 Base URL: local `http://localhost:4311`; production to be decided at deployment (Render URL or a custom domain such as `api.rytsensetech.com`).
 
+Interactive OpenAPI documentation (Swagger UI) is available at `/api-docs` (for example `http://localhost:4311/api-docs`), and the generated OpenAPI 3.0 JSON specification is served at `/api-docs.json`.
+
 All responses are JSON. Success: `{ "success": true, "message": "...", "data": { ... } }`. Error: `{ "success": false, "message": "...", "errors"?: [{ "field", "message" }], "requestId": "..." }`. Every response carries an `X-Request-Id` header; quote it when reporting a problem.
 
 ## GET /healthz
@@ -40,14 +42,15 @@ Any other field is rejected. The stored consent wording is the server's copy: "I
 
 | Status | When | Body `data` |
 |---|---|---|
-| 201 | Audit created | `auditId`, `status: "new"`, `duplicate: false`, `statusToken`, `thankYou { heading, message }` |
-| 200 | Duplicate: same Idempotency-Key and body, or identical submission within the duplicate window | Same `auditId`, `duplicate: true`, no `statusToken` |
+| 201 | Audit created | `auditId`, `status: "new"`, `duplicate: false`, `statusToken`, `reportToken`, `thankYou { heading, message }` |
+| 200 | Replay with the same Idempotency-Key and body | Same `auditId`, `duplicate: true`, **new** `statusToken` and `reportToken` (the earlier ones stop working) |
+| 200 | Identical submission without a key inside the duplicate window | Same `auditId`, `duplicate: true`, no tokens |
 | 400 | Validation failed / malformed JSON / bad Idempotency-Key | `errors[]` with `field` and `message` |
 | 403 | `Origin` not in the allowlist | |
 | 409 | Idempotency-Key reused with a different body | |
 | 413 | Body over 10 KB | |
 | 415 | Not `application/json` | |
-| 429 | Rate limit (default 5 submissions / 15 min / IP; 100 API calls / 15 min / IP) | `RateLimit`, `RateLimit-Policy` headers |
+| 429 | Rate limit (default 5 submissions / 15 min / IP; 100 API calls / 15 min / IP; report polls have their own 300 / 15 min) | `RateLimit`, `RateLimit-Policy` headers |
 | 503 | Catalogue not seeded / database unavailable | |
 
 Show `data.thankYou.heading` and `data.thankYou.message` on success (200 or 201). Never show a delivery time.
@@ -87,3 +90,26 @@ Header `Authorization: Bearer <statusToken>` (the token from the 201 response).
 | 404 | Unknown audit or wrong token (identical responses, so ids cannot be probed) |
 
 Never returns lead details, check results, scores or internal notes. There is no public endpoint that changes status.
+
+## Live landing page fields (Dec 2026)
+
+`POST /api/v1/audits` also accepts these optional fields from rytsensetech.com/hvac/free-seo-audit/:
+`company` (max 200, stored as `leads.submitted_company`), `business_type`, `monthly_calls`, `start_with`, `software` (max 200 each, stored in `leads.qualifiers`), `consent_version` (must equal `hvac-audit-v1-2026-12-17`, else 400 "This page is out of date"), `consent_at` (ISO UTC time of the tick, within -2/+1 days). `consent` is still required. The stored consent wording is the server copy: "I agree that Rytsense may contact me by email and phone about my free HVAC audit request."
+
+A 201 response also returns `reportToken`. The website keeps it in the page URL **#fragment** (for example `/hvac/free-seo-audit/report/#<reportToken>`), which browsers never send to a server. Never put it in a path or query string.
+
+## GET /api/v1/reports/current
+
+Public instant preview report. Header `Authorization: Bearer <reportToken>` (256-bit; only its hash is stored, with a prefix different from status tokens). Own per-IP limit `RATE_LIMIT_REPORT_MAX` (default 300 / 15 min).
+
+| Status | `data` |
+|---|---|
+| 200 | `{ status: "pending", retryAfterSeconds }` (also header `Retry-After`: 3 s for the first 20 s, then 5 s to 1 min, 10 s to 3 min, then 15 s), `{ status: "failed" }`, or `{ status: "ready", report }` |
+| 401 | Missing or malformed token (`WWW-Authenticate: Bearer`) |
+| 404 | Unknown token |
+| 410 | `report_expired`: past `expires_at` (`REPORT_TTL_DAYS`, default and max 30) or purged |
+| 429 | Too many polls from this IP |
+
+`failed` means the website job used all its attempts, hit a permanent error, or was given up after a worker crash; it is never decided by elapsed time alone.
+
+`report` never contains contact details, a business name, check IDs (F##, C##, T##), points, rule text or coverage. Shape: `version, kind, provisional (always true), provisionalLabel ("Provisional"), generatedAt, expiresAt, business { website }, scores { found, catch: { score, grade, checked, total } }, preliminaryNote, strengths[], topFixes[], nextFixes[], areas[{ name, score, result, finding, items[] }], technical[{ category, name, status, finding, impact, fix, evidence, tested }], notices[], attributions[], footer`. Each item: `name, score, status, label, found, todo { text, linkPhrase, linkUrl }, effort, impact, tested`. Show `provisionalLabel` prominently and every `attributions[]` line. See docs/INSTANT-REPORT.md.

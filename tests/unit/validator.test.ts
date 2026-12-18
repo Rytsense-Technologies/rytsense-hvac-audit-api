@@ -22,8 +22,28 @@ describe('parseAuditSubmission', () => {
         phone: '(614) 555-0142',
         phoneE164: '+16145550142',
         consent: true,
+        company: null,
+        qualifiers: {},
+        consentClientAt: null,
       },
     });
+  });
+
+  it('accepts the live page fields: company, qualifiers, consent version and time', () => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const r = parseAuditSubmission(
+      validBody({ company: ' Northside HVAC ', business_type: 'Residential HVAC service', monthly_calls: '300 to 1,000', start_with: 'Answering calls', software: '', consent_version: 'hvac-audit-v1-2026-12-17', consent_at: at }),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.company).toBe('Northside HVAC');
+    expect(r.value.qualifiers).toEqual({ businessType: 'Residential HVAC service', monthlyCalls: '300 to 1,000', startWith: 'Answering calls' });
+    expect(r.value.consentClientAt?.toISOString()).toBe(at);
+  });
+
+  it('still rejects unknown fields', () => {
+    const r = parseAuditSubmission(validBody({ intent: 'seo-audit' }));
+    expect(r.ok).toBe(false);
   });
 
   it('no_gbp without a link is valid; the link is stored as null', () => {

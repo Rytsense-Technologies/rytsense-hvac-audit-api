@@ -16,6 +16,10 @@ export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancell
 /** Background job types. */
 export const JOB_TYPES = {
   auditCollect: 'audit.collect',
+  /** Instant preview report from the public website (crawler + PageSpeed). */
+  auditWebsite: 'audit.website',
+  /** Mirror the lead into the existing Google Sheet via the shared Apps Script. */
+  leadSheetSync: 'lead.sheet_sync',
 } as const;
 
 export interface Job {

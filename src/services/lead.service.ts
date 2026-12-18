@@ -9,7 +9,7 @@ export interface RequestMeta {
   userAgent: string | null;
 }
 
-export function buildNewLead(submission: AuditSubmission, meta: RequestMeta, crm: CrmService): NewLead {
+export function buildNewLead(submission: AuditSubmission, meta: RequestMeta, crm: CrmService, sheetConfigured = false): NewLead {
   return {
     gbpLink: submission.gbpLink,
     noGbp: submission.noGbp,
@@ -25,5 +25,9 @@ export function buildNewLead(submission: AuditSubmission, meta: RequestMeta, crm
     consentUserAgent: meta.userAgent ? meta.userAgent.slice(0, 512) : null,
     source: LEAD_SOURCE,
     crmSyncStatus: crm.initialSyncStatus,
+    submittedCompany: submission.company,
+    qualifiers: submission.qualifiers,
+    consentClientAt: submission.consentClientAt,
+    sheetSyncStatus: sheetConfigured ? 'pending' : 'not_configured',
   };
 }

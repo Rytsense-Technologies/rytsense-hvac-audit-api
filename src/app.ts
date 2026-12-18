@@ -6,22 +6,31 @@
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import type { Pool } from 'pg';
+import swaggerUi from 'swagger-ui-express';
 
 import type { AppConfig } from './config/env';
+import { buildOpenApiSpec } from './config/openapi';
 import { readMigrationFiles, type MigrationFile } from './db/migrator';
 import { loadCatalogue } from './hvac-audit/scoring';
 import { corsAllowlist } from './middleware/cors';
-import { errorHandler, notFound, requireJson } from './middleware/error-handler';
+import { errorHandler, notFound, optionalJson, requireJson } from './middleware/error-handler';
 import { createRateLimiter } from './middleware/rate-limit';
 import { requestId } from './middleware/request-id';
 import { requestLogger } from './middleware/request-logger';
 import { auditRoutes } from './routes/audit.routes';
+import { adminRoutes } from './routes/admin.routes';
+import { reportRoutes } from './routes/report.routes';
+import { createReportService } from './services/report.service';
+import { createPdfReportService, type PdfReportService } from './services/pdf-report.service';
+import { createReviewedReportService, type ReviewedReportService } from './services/reviewed-report.service';
+import { createAnthropicReviewClient, type AnthropicReviewClient } from './services/claude-review.service';
 import { healthRoutes } from './routes/health.routes';
 import { createAuditService, type AuditService } from './services/audit.service';
 import { createCrmService, type CrmService } from './services/crm.service';
 import type { Logger } from './utils/logger';
 
-export type AppSettings = Pick<AppConfig, 'nodeEnv' | 'frontendOrigins' | 'trustProxy' | 'rateLimit' | 'duplicateWindowMinutes'>;
+export type AppSettings = Pick<AppConfig, 'nodeEnv' | 'frontendOrigins' | 'trustProxy' | 'rateLimit' | 'duplicateWindowMinutes'> &
+  Partial<Pick<AppConfig, 'reportTtlDays' | 'leadSheetWebhookUrl' | 'adminApiKey' | 'anthropic'>>;
 
 export interface AppDeps {
   config: AppSettings;
@@ -32,6 +41,9 @@ export interface AppDeps {
   catalogueVersion?: string;
   migrationFiles?: MigrationFile[];
   auditService?: AuditService;
+  reviewedReportService?: ReviewedReportService;
+  pdfReportService?: PdfReportService;
+  anthropicReviewClient?: AnthropicReviewClient;
 }
 
 export const JSON_BODY_LIMIT = '10kb';
@@ -41,7 +53,18 @@ export function createApp(deps: AppDeps): Express {
   const catalogueVersion = deps.catalogueVersion ?? loadCatalogue().version;
   const auditService =
     deps.auditService ??
-    createAuditService({ pool, logger, crm: deps.crm ?? createCrmService(), catalogueVersion, duplicateWindowMinutes: config.duplicateWindowMinutes });
+    createAuditService({
+      pool,
+      logger,
+      crm: deps.crm ?? createCrmService(),
+      catalogueVersion,
+      duplicateWindowMinutes: config.duplicateWindowMinutes,
+      reportTtlDays: config.reportTtlDays,
+      sheetConfigured: !!config.leadSheetWebhookUrl,
+    });
+  const reportService = createReportService({ pool });
+  const reviewedReportService = deps.reviewedReportService ?? createReviewedReportService({ pool });
+  const pdfReportService = deps.pdfReportService ?? createPdfReportService({ pool });
 
   const app = express();
   app.set('trust proxy', config.trustProxy);
@@ -54,10 +77,52 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(healthRoutes({ pool, logger, catalogueVersion, migrationFiles: deps.migrationFiles ?? readMigrationFiles() }));
 
+  const openApiSpec = buildOpenApiSpec();
+  app.get('/api-docs.json', (_req, res) => {
+    res.json(openApiSpec);
+  });
+  app.use(
+    '/api-docs',
+    swaggerUi.serve,
+    swaggerUi.setup(openApiSpec, {
+      customSiteTitle: 'Rytsense HVAC Audit API Docs',
+      swaggerOptions: { url: '/api-docs.json' },
+    }),
+  );
+
   const window = config.rateLimit.windowMinutes;
+  const apiLimiter = createRateLimiter({
+    windowMinutes: window,
+    max: config.rateLimit.apiMax,
+    message: 'Too many requests. Please try again later.',
+  });
+  // Report polling first, with its own limiter: a page waiting for its report must not use up
+  // the shared /api/v1 budget (and vice versa).
   app.use(
     '/api/v1',
-    createRateLimiter({ windowMinutes: window, max: config.rateLimit.apiMax, message: 'Too many requests. Please try again later.' }),
+    reportRoutes(
+      reportService,
+      {
+        poll: createRateLimiter({ windowMinutes: window, max: config.rateLimit.reportMax ?? 300, message: 'Too many report requests. Please wait a moment and try again.' }),
+      },
+      reviewedReportService,
+      pdfReportService,
+    ),
+  );
+  app.use('/api/v1', apiLimiter);
+  app.use(
+    '/api/v1',
+    optionalJson,
+    express.json({ limit: JSON_BODY_LIMIT, strict: true, type: 'application/json' }),
+    adminRoutes({
+      reviewedReports: reviewedReportService,
+      pool,
+      adminApiKey: config.adminApiKey,
+      anthropicClient: deps.anthropicReviewClient ?? createAnthropicReviewClient(config.anthropic),
+    }),
+  );
+  app.use(
+    '/api/v1',
     requireJson,
     express.json({ limit: JSON_BODY_LIMIT, strict: true, type: 'application/json' }),
     auditRoutes(auditService, {
