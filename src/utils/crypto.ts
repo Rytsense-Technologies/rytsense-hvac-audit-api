@@ -8,6 +8,15 @@ export const newToken = (): string => randomBytes(32).toString('base64url');
 /** Hash for storing a token. Tokens have 256 bits of entropy, so a fast hash is sufficient. */
 export const hashToken = (token: string): string => sha256Hex(`token:v1:${token}`);
 
+/**
+ * Hash for storing an instant-report token. A separate prefix from status tokens, so a value
+ * issued as one kind of token can never match a stored hash of the other kind.
+ */
+export const hashReportToken = (token: string): string => sha256Hex(`report-token:v1:${token}`);
+
+/** A path segment shaped like an issued token (43 base64url characters). */
+export const TOKEN_SEGMENT_RE = /(^|\/)[A-Za-z0-9_-]{43}(?=\/|$)/g;
+
 /** Constant-time comparison of two hex digests. */
 export function hexDigestsEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a, 'hex');

@@ -27,28 +27,39 @@ export function errorHandler(logger: Logger, opts: { exposeErrors: boolean }): E
     const requestId = res.locals.requestId as string | undefined;
 
     if (err instanceof AppError) {
-      res.status(err.status).json({ success: false, message: err.message, ...(err.errors ? { errors: err.errors } : {}), requestId });
+      res.status(err.status).json({
+        success: false,
+        message: err.message,
+        error: { code: err.code, message: err.message },
+        ...(err.errors ? { errors: err.errors } : {}),
+        requestId,
+      });
       return;
     }
 
     const bp = err as BodyParserError;
     if (bp?.type === 'entity.parse.failed') {
-      res.status(400).json({ success: false, message: 'Request body is not valid JSON.', requestId });
+      const msg = 'Request body is not valid JSON.';
+      res.status(400).json({ success: false, message: msg, error: { code: 'invalid_json', message: msg }, requestId });
       return;
     }
     if (bp?.type === 'entity.too.large') {
-      res.status(413).json({ success: false, message: 'Request body is too large.', requestId });
+      const msg = 'Request body is too large.';
+      res.status(413).json({ success: false, message: msg, error: { code: 'payload_too_large', message: msg }, requestId });
       return;
     }
     if (bp?.type && typeof bp.status === 'number' && bp.status >= 400 && bp.status < 500) {
-      res.status(bp.status).json({ success: false, message: 'The request could not be read.', requestId });
+      const msg = 'The request could not be read.';
+      res.status(bp.status).json({ success: false, message: msg, error: { code: 'bad_request', message: msg }, requestId });
       return;
     }
 
     logger.error('unhandled error', { requestId, err });
+    const msg = 'Something went wrong on our side. Please try again.';
     res.status(500).json({
       success: false,
-      message: 'Something went wrong on our side. Please try again.',
+      message: msg,
+      error: { code: 'internal_error', message: msg },
       requestId,
       ...(opts.exposeErrors && err instanceof Error ? { debug: { name: err.name, message: err.message, stack: err.stack } } : {}),
     });
@@ -58,6 +69,21 @@ export function errorHandler(logger: Logger, opts: { exposeErrors: boolean }): E
 /** POST bodies must be JSON. */
 export const requireJson: RequestHandler = (req, _res, next) => {
   if (req.method === 'POST' && !req.is('application/json')) {
+    next(new AppError(415, 'Content-Type must be application/json.', 'unsupported_media_type'));
+    return;
+  }
+  next();
+};
+
+/** Allows empty-body POSTs, or requires application/json when a body is present. */
+export const optionalJson: RequestHandler = (req, _res, next) => {
+  if (req.method !== 'POST') {
+    next();
+    return;
+  }
+  const contentLength = req.headers['content-length'];
+  const hasBody = (contentLength !== undefined && contentLength !== '0') || req.headers['transfer-encoding'] !== undefined;
+  if (hasBody && !req.is('application/json')) {
     next(new AppError(415, 'Content-Type must be application/json.', 'unsupported_media_type'));
     return;
   }

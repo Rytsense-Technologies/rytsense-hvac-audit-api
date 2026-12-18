@@ -5,14 +5,18 @@
  * (reference/rytsense-hvac-free-seo-audit.html):
  *   step 1: gbp_link, no_gbp, website
  *   step 2: name, email, phone, consent
- *   hidden: source ("free audit"), company (always empty: the name comes from Google later)
+ *   hidden: source ("free audit")
+ * The live page (rytsensetech.com/hvac/free-seo-audit/, Dec 2026) also sends, all optional:
+ *   company (typed by the visitor; stored as submitted_company, never as the verified name),
+ *   business_type, monthly_calls, start_with, software (qualifiers),
+ *   consent_version (must equal the server's CONSENT_VERSION), consent_at (ISO time of the tick).
  * Any other field is rejected. No new mandatory fields are introduced.
  *
  * Checkboxes accept JSON booleans and the values an HTML form would send ("on", "true").
  */
 import { z } from 'zod';
 
-import { LEAD_SOURCE } from '../config/content';
+import { CONSENT_VERSION, LEAD_SOURCE } from '../config/content';
 import type { FieldError } from '../utils/errors';
 import { normalizeGbpLink, normalizeUsPhone, normalizeWebsite } from './normalize';
 
@@ -30,7 +34,10 @@ export const MESSAGES = {
   phoneInvalid: 'Please enter a valid US phone number.',
   consentRequired: 'Please tick the consent box so we can email and call you about your audit.',
   checkboxInvalid: 'Must be true or false.',
-  companyNotAccepted: 'Company name is not collected on this form.',
+  companyInvalid: 'Please enter your company name (up to 200 characters).',
+  qualifierInvalid: 'Must be text of up to 200 characters.',
+  consentVersionMismatch: 'This page is out of date. Please reload it and submit again.',
+  consentAtInvalid: 'Please reload the page and submit again.',
   sourceInvalid: `Source must be "${LEAD_SOURCE}".`,
   textInvalid: 'Must be text.',
 } as const;
@@ -73,6 +80,19 @@ function requiredText(opts: { required: string; invalid: string; max: number; no
 }
 
 const emailFormat = z.email();
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+
+/** Optional single-line text up to max characters; blank becomes null. */
+function optionalText(max: number, invalid: string) {
+  return anyValue().transform((v, ctx) => {
+    if (isBlank(v)) return null;
+    if (typeof v !== 'string' || v.trim().length > max || CONTROL_CHARS.test(v.trim())) {
+      ctx.addIssue({ code: 'custom', message: invalid });
+      return z.NEVER;
+    }
+    return v.trim();
+  });
+}
 
 const submissionSchema = z.strictObject({
     gbp_link: anyValue().transform((v, ctx) => {
@@ -94,7 +114,22 @@ const submissionSchema = z.strictObject({
     email: requiredText({ required: MESSAGES.emailRequired, invalid: MESSAGES.emailInvalid, max: 254, normalize: (s) => (emailFormat.safeParse(s).success ? s : null) }),
     phone: requiredText({ required: MESSAGES.phoneRequired, invalid: MESSAGES.phoneInvalid, max: 40 }),
     consent: checkbox,
-    company: anyValue().refine(isBlank, MESSAGES.companyNotAccepted),
+    company: optionalText(200, MESSAGES.companyInvalid),
+    business_type: optionalText(200, MESSAGES.qualifierInvalid),
+    monthly_calls: optionalText(200, MESSAGES.qualifierInvalid),
+    start_with: optionalText(200, MESSAGES.qualifierInvalid),
+    software: optionalText(200, MESSAGES.qualifierInvalid),
+    consent_version: anyValue().refine((v) => isBlank(v) || v === CONSENT_VERSION, MESSAGES.consentVersionMismatch),
+    consent_at: anyValue().transform((v, ctx) => {
+      if (isBlank(v)) return null;
+      const t = typeof v === 'string' && ISO_UTC.test(v) ? Date.parse(v) : NaN;
+      // The browser clock may be off; accept 2 days back and 1 day ahead of the server clock.
+      if (!Number.isFinite(t) || t < Date.now() - 2 * 86_400_000 || t > Date.now() + 86_400_000) {
+        ctx.addIssue({ code: 'custom', message: MESSAGES.consentAtInvalid });
+        return z.NEVER;
+      }
+      return new Date(t);
+    }),
     source: anyValue().refine((v) => v === undefined || v === LEAD_SOURCE, MESSAGES.sourceInvalid),
   });
 
@@ -124,6 +159,11 @@ export interface AuditSubmission {
   phone: string;
   phoneE164: string;
   consent: true;
+  /** Company name as typed on the live form (null when not sent). */
+  company: string | null;
+  qualifiers: { businessType?: string; monthlyCalls?: string; startWith?: string; software?: string };
+  /** When the visitor ticked consent, from the browser (null when not sent). */
+  consentClientAt: Date | null;
 }
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; errors: FieldError[] };
@@ -176,6 +216,18 @@ export function parseAuditSubmission(body: unknown): ParseResult<AuditSubmission
       phone: d.phone,
       phoneE164: normalizeUsPhone(d.phone) as string, // non-null: crossFieldErrors rejected it otherwise
       consent: true,
+      company: d.company,
+      qualifiers: Object.fromEntries(
+        (
+          [
+            ['businessType', d.business_type],
+            ['monthlyCalls', d.monthly_calls],
+            ['startWith', d.start_with],
+            ['software', d.software],
+          ] as const
+        ).filter(([, v]) => v),
+      ),
+      consentClientAt: d.consent_at,
     },
   };
 }

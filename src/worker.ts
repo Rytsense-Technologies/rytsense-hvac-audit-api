@@ -1,14 +1,42 @@
 /**
  * Background worker entry point (Render Background Worker: `node dist/src/worker.js`).
+ * Registers all supported job handlers (`audit.collect`, `audit.website`, `lead.sheet_sync`).
  */
-import { ConfigError, loadDotEnv, loadWorkerConfig } from './config/env';
+import { ConfigError, loadDotEnv, loadWorkerConfig, type WorkerConfig } from './config/env';
 import { createPool } from './db/pool';
 import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
+import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
 import { JOB_TYPES } from './jobs/queue';
 import { createWorker, type JobHandler } from './jobs/worker';
+import { createAiReadinessService } from './services/ai-readiness.service';
+import { createAiVisibilityService } from './services/ai-visibility.service';
 import { createGbpResolver } from './services/gbp-resolver.service';
+import { createLeadSheetService } from './services/lead-sheet.service';
+import { createPageSpeedService } from './services/pagespeed.service';
 import { createPlacesService } from './services/places.service';
 import { createLogger } from './utils/logger';
+
+export function buildWorkerHandlers(config: WorkerConfig): Record<string, JobHandler> {
+  return {
+    [JOB_TYPES.auditCollect]: createAuditCollectHandler({
+      gbpResolver: createGbpResolver(),
+      placesService: createPlacesService({ apiKey: config.googlePlacesApiKey }),
+      aiVisibilityService: createAiVisibilityService({
+        openAiApiKey: config.openAiApiKey,
+        geminiApiKey: config.geminiApiKey,
+        perplexityApiKey: config.perplexityApiKey,
+      }),
+    }),
+    [JOB_TYPES.auditWebsite]: createAuditWebsiteHandler({
+      pageSpeed: createPageSpeedService({ apiKey: config.pagespeedApiKey }),
+      aiReadiness: createAiReadinessService({ geminiApiKey: config.geminiApiKey }),
+    }),
+    [JOB_TYPES.leadSheetSync]: createLeadSheetHandler({
+      sheet: createLeadSheetService({ url: config.leadSheetWebhookUrl }),
+    }),
+  };
+}
 
 function main(): void {
   loadDotEnv();
@@ -16,13 +44,7 @@ function main(): void {
   const logger = createLogger({ level: config.logLevel, base: { service: 'rytsense-hvac-audit-worker' } });
   const pool = createPool(config, logger, { applicationName: 'rytsense-hvac-audit-worker', max: 2 });
 
-  const handlers: Record<string, JobHandler> = {
-    [JOB_TYPES.auditCollect]: createAuditCollectHandler({
-      gbpResolver: createGbpResolver(),
-      placesService: createPlacesService({ apiKey: config.googlePlacesApiKey }),
-    }),
-  };
-
+  const handlers = buildWorkerHandlers(config);
   const worker = createWorker({ pool, logger, handlers });
   worker.start();
 
@@ -59,9 +81,11 @@ function main(): void {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(err instanceof ConfigError ? err.message : `Worker failed to start: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error(err instanceof ConfigError ? err.message : `Worker failed to start: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
 }

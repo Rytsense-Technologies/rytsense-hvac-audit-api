@@ -13,25 +13,52 @@
 import type { Pool } from 'pg';
 
 import { withTransaction } from '../db/pool';
+import { aggregateAiAnswers, computeAiScore, loadCatalogue, loadReportRules, scoreCheck, type AuditInputs } from '../hvac-audit/scoring';
 import { findForCollectionById, updateAuditEnrichment, updateStatus, type AuditEnrichmentUpdate } from '../repositories/audit.repository';
+import { upsertAiAnswers, type AiAnswerInput } from '../repositories/ai-answers.repository';
+import { upsertCheckResults, type PersistableCheckResult } from '../repositories/check-results.repository';
 import { updateLeadEnrichment } from '../repositories/lead.repository';
+import { upsertRivals, type RivalInput } from '../repositories/rivals.repository';
+import type { AiVisibilityService } from '../services/ai-visibility.service';
 import type { GbpResolver } from '../services/gbp-resolver.service';
-import type { PlacesService } from '../services/places.service';
+import type { PlacesService, VerifiedPlaceDetails } from '../services/places.service';
 import type { AuditStatus } from '../types/audit';
 import { PermanentJobError, type JobHandler } from './worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SKIPPABLE_STATUSES = new Set<AuditStatus>(['in_review', 'approved', 'sent']);
+const HUMAN_SOURCES = ['reviewer', 'owner'];
 
 export interface AuditCollectDeps {
   gbpResolver: GbpResolver;
   placesService: PlacesService;
+  aiVisibilityService?: AiVisibilityService;
 }
 
 function extractAuditId(job: { audit_id: string | null; payload: Record<string, unknown> }): string | null {
   const candidate = job.audit_id ?? (typeof job.payload.auditId === 'string' ? job.payload.auditId : null);
   if (!candidate || !UUID_RE.test(candidate)) return null;
   return candidate;
+}
+
+function resolveRivalCategoryQuery(details: VerifiedPlaceDetails, website: string): string {
+  const sample = [
+    details.businessName ?? '',
+    details.primaryType ?? '',
+    ...(details.types ?? []),
+    website,
+  ].join(' ');
+  if (/hvac|heating|air_conditioning|furnace|cooling|plumber/i.test(sample)) {
+    return 'HVAC contractor';
+  }
+  if (/software|artificial intelligence|\bai\b|tech|developer|engineering|digital|cloud|it_service/i.test(sample)) {
+    return 'software development company';
+  }
+  const cleanPrimary = details.primaryType?.replace(/_/g, ' ').trim();
+  if (cleanPrimary && !/^(point of interest|establishment)$/i.test(cleanPrimary)) {
+    return cleanPrimary;
+  }
+  return 'HVAC contractor';
 }
 
 async function setAuditActor(client: { query: Pool['query'] }, actor: string): Promise<void> {
@@ -55,24 +82,127 @@ async function claimCollectingStatus(pool: Pool, auditId: string): Promise<'proc
   });
 }
 
+function buildGbpAndAiCheckResults(params: {
+  details: VerifiedPlaceDetails;
+  rivals: RivalInput[];
+  aiAnswers: AiAnswerInput[];
+  catalogueVersion: string;
+}): PersistableCheckResult[] {
+  const catalogue = loadCatalogue();
+  if (catalogue.version !== params.catalogueVersion) return [];
+  const rules = loadReportRules();
+  const byId = new Map(catalogue.checks.map((c) => [c.id, c]));
+
+  const inputs: AuditInputs = {
+    values: {},
+    ...(params.details.reviewCount !== undefined ? { own_review_count: params.details.reviewCount } : {}),
+    ...(params.details.rating !== undefined ? { own_rating: params.details.rating } : {}),
+    ...(params.rivals.length ? { rival_review_counts: params.rivals.map((r) => r.reviewCount).filter((n): n is number => typeof n === 'number') } : {}),
+  };
+
+  const out: PersistableCheckResult[] = [];
+  const pushScored = (
+    id: string,
+    source: PersistableCheckResult['source'],
+    note: string,
+    evidence: Record<string, unknown>,
+  ) => {
+    const check = byId.get(id);
+    if (!check) return;
+    const result = scoreCheck(check, inputs, rules);
+    if (result.status === 'Not checked') return;
+    out.push({ result, source, evidence: { note, ...evidence }, updatedBy: 'worker:audit.collect' });
+  };
+
+  if (params.details.rating !== undefined && params.details.rating !== null) {
+    pushScored('F09', 'api', `Google rating: ${params.details.rating}/5`, { rating: params.details.rating });
+  }
+
+  if (params.details.primaryType || (params.details.types && params.details.types.length)) {
+    const types = params.details.types ?? [];
+    const primary = params.details.primaryType ?? types[0] ?? '';
+    const joined = [primary, ...types].join(' ');
+    const isSoftwareOrPro = /software|technology|it_service|consultant|agency|corporate_office/i.test(joined);
+    const hasHvac = /hvac|heating|air_conditioning|contractor|plumber/i.test(joined);
+    inputs.values.F02 = (hasHvac || (isSoftwareOrPro && Boolean(params.details.primaryType))) && types.length > 1 ? 'Pass' : 'Partial';
+    pushScored('F02', 'api', `Primary type: ${primary || 'unknown'}`, {
+      primaryType: params.details.primaryType ?? null,
+      types,
+    });
+  }
+
+  if (params.details.hasOpeningHours !== undefined) {
+    inputs.values.F04 = params.details.hasOpeningHours ? 'Pass' : 'Partial';
+    pushScored('F04', 'api', params.details.hasOpeningHours ? 'Opening hours present on Google profile.' : 'Opening hours missing on Google profile.', {
+      hasOpeningHours: params.details.hasOpeningHours,
+    });
+  }
+
+  if (params.rivals.length && params.details.reviewCount !== undefined && params.details.reviewCount !== null) {
+    pushScored('F08', 'api', `Own reviews (${params.details.reviewCount}) vs ${params.rivals.length} local rivals.`, {
+      ownReviews: params.details.reviewCount,
+      rivalReviews: params.rivals.map((r) => r.reviewCount),
+    });
+  }
+
+  if (params.aiAnswers.length) {
+    const agg = aggregateAiAnswers(
+      params.aiAnswers.map((a) => ({
+        named: a.named,
+        position: a.position,
+        accurate: Boolean(a.accurate),
+        rival1_named: a.rival1Named,
+        rival2_named: a.rival2Named,
+        rival3_named: a.rival3Named,
+      })),
+    );
+    const aiScore = computeAiScore(agg);
+    if (aiScore) {
+      inputs.values.F29 = aiScore.ai_score;
+      pushScored('F29', 'ai_run', `AI visibility score: ${aiScore.ai_score}/100 (${agg.named}/${agg.answers} answers named business).`, {
+        aiScore,
+        answers: agg.answers,
+        named: agg.named,
+      });
+    }
+  }
+
+  return out;
+}
+
 async function completeEnrichmentTransaction(
   pool: Pool,
   params: {
     auditId: string;
     leadId: string;
+    catalogueVersion?: string;
     actor: string;
+    allowInReview?: boolean;
     enrichment?: AuditEnrichmentUpdate;
+    rivals?: RivalInput[];
+    aiAnswers?: AiAnswerInput[];
+    checkResults?: PersistableCheckResult[];
   },
 ): Promise<void> {
   await withTransaction(pool, async (client) => {
     await setAuditActor(client, params.actor);
-    const transitioned = await updateStatus(client, params.auditId, 'collecting', 'in_review');
-    if (!transitioned) {
+    if (params.allowInReview) {
       const latest = await findForCollectionById(client, params.auditId);
-      throw new PermanentJobError(
-        'concurrent_status_change',
-        `Audit ${params.auditId} status changed concurrently to ${latest?.status ?? 'missing'}; aborting enrichment update`,
-      );
+      if (!latest || latest.status !== 'in_review') {
+        throw new PermanentJobError(
+          'concurrent_status_change',
+          `Audit ${params.auditId} status is ${latest?.status ?? 'missing'}; cannot re-enrich`,
+        );
+      }
+    } else {
+      const transitioned = await updateStatus(client, params.auditId, 'collecting', 'in_review');
+      if (!transitioned) {
+        const latest = await findForCollectionById(client, params.auditId);
+        throw new PermanentJobError(
+          'concurrent_status_change',
+          `Audit ${params.auditId} status changed concurrently to ${latest?.status ?? 'missing'}; aborting enrichment update`,
+        );
+      }
     }
 
     if (params.enrichment) {
@@ -81,6 +211,26 @@ async function completeEnrichmentTransaction(
         placeId: params.enrichment.placeId ?? null,
         company: params.enrichment.businessName ?? null,
       });
+    }
+
+    if (params.rivals && params.rivals.length > 0) {
+      await upsertRivals(client, params.auditId, params.rivals);
+    }
+
+    if (params.aiAnswers && params.aiAnswers.length > 0) {
+      await upsertAiAnswers(client, params.auditId, params.aiAnswers);
+    }
+
+    if (params.checkResults && params.checkResults.length > 0 && params.catalogueVersion) {
+      const { rows } = await client.query<{ check_id: string }>(
+        'SELECT check_id FROM check_results WHERE audit_id = $1 AND source = ANY($2::text[])',
+        [params.auditId, HUMAN_SOURCES],
+      );
+      const humanEdited = new Set(rows.map((r) => r.check_id));
+      const filtered = params.checkResults.filter((item) => !humanEdited.has(item.result.id));
+      if (filtered.length > 0) {
+        await upsertCheckResults(client, params.auditId, params.catalogueVersion, filtered);
+      }
     }
   });
 }
@@ -99,14 +249,24 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       throw new PermanentJobError('audit_not_found', `Audit ${auditId} does not exist`);
     }
 
-    if (SKIPPABLE_STATUSES.has(audit.status)) {
-      logger.info('audit.collect skipped already-processed or terminal audit', {
+    const forceReenrich = job.payload.force === true;
+    if (audit.status === 'approved' || audit.status === 'sent') {
+      logger.info('audit.collect skipped terminal audit', {
         auditId,
         status: audit.status,
         outcome: 'skipped',
       });
       return;
     }
+    if (audit.status === 'in_review' && !forceReenrich) {
+      logger.info('audit.collect skipped already-processed audit', {
+        auditId,
+        status: audit.status,
+        outcome: 'skipped',
+      });
+      return;
+    }
+    const allowInReview = audit.status === 'in_review' && forceReenrich;
 
     if (audit.status === 'new') {
       const decision = await claimCollectingStatus(pool, auditId);
@@ -126,6 +286,7 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       await completeEnrichmentTransaction(pool, {
         auditId,
         leadId: audit.lead_id,
+        allowInReview,
         actor: `worker:audit.collect:manual_review:${resolution.reason}`,
       });
       logger.info('audit.collect routed to manual review after GBP resolution', {
@@ -136,11 +297,51 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       throw new PermanentJobError(`manual_review:${resolution.reason}`, resolution.detail);
     }
 
-    const placeResult = await deps.placesService.getPlaceDetails(resolution.placeId);
+    let resolvedPlaceId: string;
+    if (resolution.status === 'needs_places_lookup') {
+      if (!deps.placesService.resolvePlaceIdFromHints) {
+        await completeEnrichmentTransaction(pool, {
+          auditId,
+          leadId: audit.lead_id,
+          allowInReview,
+          actor: 'worker:audit.collect:manual_review:place_id_not_found',
+        });
+        throw new PermanentJobError('manual_review:place_id_not_found', 'Places hint lookup is unavailable');
+      }
+      const lookup = await deps.placesService.resolvePlaceIdFromHints(resolution.hints);
+      if (lookup.status === 'transient_error') {
+        logger.warn('Places hint lookup hit transient error; will retry', { auditId, reason: lookup.reason });
+        throw new Error(`Places lookup transient error (${lookup.reason}): ${lookup.detail}`);
+      }
+      if (lookup.status !== 'ok') {
+        await completeEnrichmentTransaction(pool, {
+          auditId,
+          leadId: audit.lead_id,
+          allowInReview,
+          actor: `worker:audit.collect:manual_review:${lookup.status}`,
+        });
+        logger.info('audit.collect routed to manual review after Places hint lookup', {
+          auditId,
+          outcome: 'manual_review',
+          reason: lookup.status,
+        });
+        throw new PermanentJobError(
+          `manual_review:${lookup.status}`,
+          lookup.status === 'api_key_missing'
+            ? 'GOOGLE_PLACES_API_KEY is not configured; cannot resolve Place ID from Maps hints'
+            : lookup.detail,
+        );
+      }
+      resolvedPlaceId = lookup.placeId;
+    } else {
+      resolvedPlaceId = resolution.placeId;
+    }
+
+    const placeResult = await deps.placesService.getPlaceDetails(resolvedPlaceId);
     if (placeResult.status === 'transient_error') {
       logger.warn('Places API hit transient error; will retry', {
         auditId,
-        placeId: resolution.placeId,
+        placeId: resolvedPlaceId,
         reason: placeResult.reason,
       });
       throw new Error(`Places API transient error (${placeResult.reason}): ${placeResult.detail}`);
@@ -150,23 +351,25 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       await completeEnrichmentTransaction(pool, {
         auditId,
         leadId: audit.lead_id,
+        allowInReview,
         actor: 'worker:audit.collect:manual_review:api_key_missing',
-        enrichment: { placeId: resolution.placeId },
+        enrichment: { placeId: resolvedPlaceId },
       });
       logger.info('audit.collect retained Place ID for manual verification (API key missing)', {
         auditId,
         outcome: 'manual_review',
         reason: 'api_key_missing',
-        placeId: resolution.placeId,
+        placeId: resolvedPlaceId,
       });
       throw new PermanentJobError('manual_review:api_key_missing', 'GOOGLE_PLACES_API_KEY is not configured; retained Place ID for manual verification');
     }
 
     if (placeResult.status !== 'ok') {
-      const enrichment = placeResult.status !== 'invalid_place_id' ? { placeId: resolution.placeId } : undefined;
+      const enrichment = placeResult.status !== 'invalid_place_id' ? { placeId: resolvedPlaceId } : undefined;
       await completeEnrichmentTransaction(pool, {
         auditId,
         leadId: audit.lead_id,
+        allowInReview,
         actor: `worker:audit.collect:manual_review:${placeResult.status}`,
         ...(enrichment ? { enrichment } : {}),
       });
@@ -179,9 +382,120 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
     }
 
     const { details } = placeResult;
+    const rivals: RivalInput[] = [];
+    let rivalsStatus: 'completed' | 'no_results_found' | 'not_configured' | 'failed' = 'not_configured';
+    let rivalsError: string | undefined;
+
+    if (details.city && deps.placesService.searchLocalRivals) {
+      const rivalRes = await deps.placesService.searchLocalRivals({
+        city: details.city,
+        zip: details.zip,
+        excludePlaceId: details.placeId,
+        location: details.location ?? null,
+        categoryQuery: resolveRivalCategoryQuery(details, audit.website),
+      });
+      if (rivalRes.status === 'ok') {
+        for (const r of rivalRes.rivals) {
+          rivals.push({
+            rank: r.rank,
+            name: r.name,
+            placeId: r.placeId,
+            reviewCount: r.reviewCount,
+            rating: r.rating,
+            mapPosition: r.mapPosition,
+          });
+        }
+        rivalsStatus = rivals.length > 0 ? 'completed' : 'no_results_found';
+      } else if (rivalRes.status === 'api_key_missing') {
+        rivalsStatus = 'not_configured';
+      } else if (rivalRes.status === 'transient_error' && job.attempts < job.max_attempts) {
+        logger.warn('rival discovery hit transient error; will retry', { auditId, reason: rivalRes.reason });
+        throw new Error(`Rival discovery transient error (${rivalRes.reason}): ${rivalRes.detail}`);
+      } else {
+        rivalsStatus = 'failed';
+        rivalsError = rivalRes.status === 'transient_error' ? rivalRes.detail : `Rival discovery failed (${rivalRes.status})`;
+        logger.warn('rival discovery did not complete', { auditId, status: rivalRes.status });
+      }
+    }
+
+    let aiAnswers: AiAnswerInput[] = [];
+    let aiStatus: 'completed' | 'partial' | 'failed' | 'not_configured' | 'not_collected' = 'not_collected';
+    let aiEngines: Array<{
+      provider: 'openai' | 'gemini' | 'perplexity';
+      status: 'completed' | 'partial' | 'failed' | 'not_configured';
+      promptsAttempted: number;
+      answersCollected: number;
+      error?: string;
+    }> = [];
+
+    if (deps.aiVisibilityService && details.businessName && details.city) {
+      const rivalCat = resolveRivalCategoryQuery(details, audit.website);
+      const aiRes = await deps.aiVisibilityService.runVisibilityChecks({
+        businessName: details.businessName,
+        city: details.city,
+        zip: details.zip,
+        neighborhood: details.neighborhood,
+        rivalNames: rivals.map((r) => r.name),
+        businessCategory: rivalCat.includes('software') ? 'software_it' : 'hvac',
+      });
+      aiAnswers = aiRes.answers;
+      const toProvider = (e: string): 'openai' | 'gemini' | 'perplexity' =>
+        e === 'ChatGPT' ? 'openai' : e === 'Gemini' ? 'gemini' : 'perplexity';
+
+      aiEngines = aiRes.engineStatuses.map((es) => ({
+        provider: toProvider(es.engine),
+        status:
+          es.status === 'not_configured'
+            ? 'not_configured'
+            : es.status === 'error'
+              ? 'failed'
+              : es.answersCollected < es.promptsAttempted
+                ? 'partial'
+                : 'completed',
+        promptsAttempted: es.promptsAttempted,
+        answersCollected: es.answersCollected,
+        ...(es.error ? { error: es.error } : {}),
+      }));
+
+      const configured = aiEngines.filter((e) => e.status !== 'not_configured');
+      if (configured.length === 0) {
+        aiStatus = 'not_configured';
+      } else if (configured.every((e) => e.status === 'completed')) {
+        aiStatus = 'completed';
+      } else if (configured.some((e) => e.answersCollected > 0)) {
+        aiStatus = 'partial';
+      } else {
+        aiStatus = 'failed';
+      }
+
+      logger.info('ai visibility run finished', {
+        auditId,
+        aiStatus,
+        answersCollected: aiAnswers.length,
+        engines: aiEngines.map((e) => ({ provider: e.provider, status: e.status, collected: e.answersCollected })),
+      });
+    }
+
+    const checkResults = buildGbpAndAiCheckResults({
+      details,
+      rivals,
+      aiAnswers,
+      catalogueVersion: audit.catalogue_version,
+    });
+
+    const collectionDiagnostics: Record<string, unknown> = {
+      placesStatus: 'completed',
+      rivalsStatus,
+      ...(rivalsError ? { rivalsError } : {}),
+      aiStatus,
+      aiEngines,
+    };
+
     await completeEnrichmentTransaction(pool, {
       auditId,
       leadId: audit.lead_id,
+      catalogueVersion: audit.catalogue_version,
+      allowInReview,
       actor: 'worker:audit.collect:verified',
       enrichment: {
         placeId: details.placeId,
@@ -189,7 +503,20 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
         city: details.city,
         zip: details.zip,
         neighborhood: details.neighborhood,
+        gbpAddress: details.formattedAddress ?? null,
+        gbpPhone: details.phone ?? null,
+        gbpWebsite: details.websiteUri ?? null,
+        gbpRating: details.rating ?? null,
+        gbpReviewCount: details.reviewCount ?? null,
+        gbpPrimaryType: details.primaryType ?? null,
+        gbpTypes: details.types ?? null,
+        gbpOpeningHours: details.openingHours ?? null,
+        gbpLocation: details.location ?? null,
+        collectionDiagnostics,
       },
+      rivals,
+      aiAnswers,
+      checkResults,
     });
 
     logger.info('audit.collect enriched business details', {
@@ -200,6 +527,80 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       hasCity: Boolean(details.city),
       hasZip: Boolean(details.zip),
       hasNeighborhood: Boolean(details.neighborhood),
+      rivalsCount: rivals.length,
+      aiAnswersCount: aiAnswers.length,
+      checkResultsCount: checkResults.length,
     });
+
+    // If instant_preview is already ready, enrich its business, AI visibility, and competitors metadata.
+    const aiScore = aiAnswers.length
+      ? computeAiScore(
+          aggregateAiAnswers(
+            aiAnswers.map((a) => ({
+              named: a.named,
+              position: a.position,
+              accurate: Boolean(a.accurate),
+              rival1_named: a.rival1Named,
+              rival2_named: a.rival2Named,
+              rival3_named: a.rival3Named,
+            })),
+          ),
+        )?.ai_score ?? null
+      : null;
+
+    await pool
+      .query(
+        `UPDATE reports
+         SET snapshot = jsonb_set(
+           jsonb_set(
+             jsonb_set(
+               snapshot,
+               '{business}',
+               COALESCE(snapshot->'business', '{}'::jsonb) || $2::jsonb,
+               true
+             ),
+             '{aiVisibility}',
+             $3::jsonb,
+             true
+           ),
+           '{competitors}',
+           $4::jsonb,
+           true
+         )
+         WHERE audit_id = $1 AND kind = 'instant_preview' AND preview_status = 'ready' AND snapshot IS NOT NULL`,
+        [
+          auditId,
+          JSON.stringify({
+            ...(details.businessName ? { name: details.businessName } : {}),
+            ...(details.formattedAddress ? { address: details.formattedAddress } : {}),
+            ...(details.phone ? { phone: details.phone } : {}),
+            ...(details.rating !== undefined ? { rating: details.rating } : {}),
+            ...(details.reviewCount !== undefined ? { reviewCount: details.reviewCount } : {}),
+            ...(details.primaryType ? { primaryType: details.primaryType } : {}),
+            ...(details.openingHours !== undefined ? { openingHours: details.openingHours } : {}),
+            placeId: details.placeId,
+          }),
+          JSON.stringify({
+            status: aiStatus,
+            score: aiScore,
+            providers: aiEngines,
+          }),
+          JSON.stringify({
+            status: rivalsStatus,
+            items: rivals.map((r) => ({
+              rank: r.rank,
+              name: r.name,
+              placeId: r.placeId,
+              rating: r.rating,
+              reviewCount: r.reviewCount,
+              mapPosition: r.mapPosition,
+            })),
+            ...(rivalsError ? { error: rivalsError } : {}),
+          }),
+        ],
+      )
+      .catch(() => {
+        /* non-fatal if preview row does not exist or in minimal unit mocks */
+      });
   };
 }

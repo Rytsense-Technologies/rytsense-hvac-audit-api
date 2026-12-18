@@ -1,0 +1,231 @@
+/**
+ * Internal reviewer/admin routes, protected by `ADMIN_API_KEY` Bearer token.
+ */
+import { Router, type Request, type RequestHandler, type Response } from 'express';
+import type { Pool } from 'pg';
+
+import { JOB_TYPES, enqueueJob } from '../jobs/queue';
+import { findForCollectionById } from '../repositories/audit.repository';
+import type { AnthropicReviewClient } from '../services/claude-review.service';
+import type { ReviewedReportService } from '../services/reviewed-report.service';
+import { hexDigestsEqual, sha256Hex } from '../utils/crypto';
+import { AppError, ConflictError, NotFoundError, ServiceUnavailableError, ValidationError } from '../utils/errors';
+import { parseAuditId } from '../validators/audit.validator';
+
+function extractBearer(header: string | undefined): string | null {
+  const m = /^Bearer\s+(.+)$/i.exec(header?.trim() ?? '');
+  return m?.[1]?.trim() || null;
+}
+
+export function adminRoutes(deps: {
+  reviewedReports: ReviewedReportService;
+  pool?: Pool;
+  adminApiKey?: string;
+  anthropicClient?: AnthropicReviewClient;
+}): Router {
+  const router = Router();
+
+  const requireAdmin: RequestHandler = (req, res, next) => {
+    if (!deps.adminApiKey) {
+      next(new ServiceUnavailableError('Admin API is not configured.'));
+      return;
+    }
+    const token = extractBearer(req.get('authorization'));
+    if (!token) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      next(new AppError(401, 'Admin Bearer token is required.', 'unauthorized'));
+      return;
+    }
+    if (!hexDigestsEqual(sha256Hex(token), sha256Hex(deps.adminApiKey))) {
+      next(new AppError(403, 'Invalid admin token.', 'forbidden'));
+      return;
+    }
+    next();
+  };
+
+  router.get('/admin/claude-review/status', requireAdmin, (_req: Request, res: Response) => {
+    const status = deps.anthropicClient?.getStatus() ?? {
+      configured: false,
+      model: 'claude-sonnet-4-20250514',
+      maxTokens: 2500,
+      timeoutMs: 45_000,
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, message: 'Claude review status.', data: status });
+  });
+
+  if (deps.pool) {
+    const dbPool = deps.pool;
+    router.get('/admin/audits', requireAdmin, async (_req: Request, res: Response) => {
+      const { rows } = await dbPool.query<{
+        id: string;
+        website: string;
+        business_name: string | null;
+        status: string;
+        created_at: Date;
+        has_claude_review: boolean;
+      }>(
+        `SELECT a.id, a.website, a.business_name, a.status, a.created_at,
+                COALESCE((r.snapshot->'claudeReview') IS NOT NULL AND (r.snapshot->>'claudeReview') <> 'null', false) AS has_claude_review
+         FROM audits a
+         LEFT JOIN reports r ON r.audit_id = a.id AND r.kind = 'reviewed'
+         ORDER BY a.created_at DESC
+         LIMIT 25`,
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        message: 'Recent audits.',
+        data: {
+          audits: rows.map((row) => ({
+            id: row.id,
+            website: row.website,
+            businessName: row.business_name,
+            status: row.status,
+            createdAt: row.created_at.toISOString(),
+            hasClaudeReview: Boolean(row.has_claude_review),
+          })),
+        },
+      });
+    });
+  }
+
+  router.post('/admin/audits/:id/claude-review', requireAdmin, async (req: Request, res: Response) => {
+    const id = parseAuditId(req.params.id);
+    if (!id.ok) throw new ValidationError(id.errors, 'Invalid audit id.');
+    if (!deps.anthropicClient) {
+      throw new ServiceUnavailableError('Anthropic client is not configured.');
+    }
+    if (!deps.reviewedReports.exportReviewInput) {
+      throw new ServiceUnavailableError('Review input export is not enabled.');
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      approve?: unknown;
+      actor?: unknown;
+      force?: unknown;
+    };
+    const approve = body.approve === true;
+    const force = body.force === true;
+    const actor = typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim().slice(0, 100) : 'admin:claude-api';
+
+    if (deps.pool && !force) {
+      const existing = await deps.pool.query<{ has_claude: boolean }>(
+        `SELECT ((snapshot->'claudeReview') IS NOT NULL AND (snapshot->>'claudeReview') <> 'null') AS has_claude
+         FROM reports WHERE audit_id = $1 AND kind = 'reviewed'`,
+        [id.value],
+      );
+      if (existing.rows[0]?.has_claude) {
+        throw new ConflictError(
+          'Claude review already exists for this audit. Pass force: true to re-run and incur additional API usage.',
+          'claude_review_already_exists',
+        );
+      }
+    }
+
+    const exported = await deps.reviewedReports.exportReviewInput(id.value);
+    const existingStatuses = new Map(exported.checks.map((c) => [c.id, c.automatedStatus]));
+    const { review, usage } = await deps.anthropicClient.runReview({
+      reviewInput: exported,
+      existingStatuses,
+    });
+
+    const result = await deps.reviewedReports.generate({
+      auditId: id.value,
+      actor,
+      approve,
+      review,
+      tokenUsage: usage,
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      success: true,
+      message: 'Automated Claude review completed.',
+      data: {
+        ...result,
+        tokenUsage: usage,
+      },
+    });
+  });
+
+  router.get('/admin/audits/:id/review-input', requireAdmin, async (req: Request, res: Response) => {
+    const id = parseAuditId(req.params.id);
+    if (!id.ok) throw new ValidationError(id.errors, 'Invalid audit id.');
+    if (!deps.reviewedReports.exportReviewInput) {
+      throw new ServiceUnavailableError('Review input export is not enabled.');
+    }
+
+    const exported = await deps.reviewedReports.exportReviewInput(id.value);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      success: true,
+      message: 'Review input exported.',
+      data: exported,
+    });
+  });
+
+  router.post('/admin/audits/:id/reviewed-report', requireAdmin, async (req: Request, res: Response) => {
+    const id = parseAuditId(req.params.id);
+    if (!id.ok) throw new ValidationError(id.errors, 'Invalid audit id.');
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      approve?: unknown;
+      actor?: unknown;
+      review?: unknown;
+    };
+    const approve = body.approve === true;
+    const actor = typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim().slice(0, 100) : 'admin:api';
+
+    const result = await deps.reviewedReports.generate({
+      auditId: id.value,
+      actor,
+      approve,
+      ...(body.review !== undefined ? { review: body.review } : {}),
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      success: true,
+      message: 'Reviewed report generated.',
+      data: result,
+    });
+  });
+
+  if (deps.pool) {
+    const dbPool = deps.pool;
+    router.post('/admin/audits/:id/re-enrich', requireAdmin, async (req: Request, res: Response) => {
+      const id = parseAuditId(req.params.id);
+      if (!id.ok) throw new ValidationError(id.errors, 'Invalid audit id.');
+
+      const audit = await findForCollectionById(dbPool, id.value);
+      if (!audit) throw new NotFoundError('Audit not found.');
+
+      if (audit.status === 'new' || audit.status === 'collecting') {
+        throw new ConflictError(
+          `Cannot re-enrich an audit in status ${audit.status}; initial collection is still pending or in progress.`,
+          'collection_in_progress',
+        );
+      }
+
+      if (audit.status === 'approved' || audit.status === 'sent') {
+        throw new ConflictError(`Cannot re-enrich an audit in status ${audit.status}.`, 'invalid_status_transition');
+      }
+
+      const job = await enqueueJob(dbPool, {
+        type: JOB_TYPES.auditCollect,
+        auditId: id.value,
+        payload: { auditId: id.value, force: true },
+        dedupeKey: `${JOB_TYPES.auditCollect}:re-enrich:${id.value}`,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(202).json({
+        success: true,
+        message: job ? 'Re-enrichment job queued.' : 'Re-enrichment job is already queued or running.',
+        data: { auditId: id.value, jobId: job?.id ?? null, queued: Boolean(job) },
+      });
+    });
+  }
+
+  return router;
+}

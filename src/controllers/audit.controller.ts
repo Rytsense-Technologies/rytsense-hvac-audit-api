@@ -30,6 +30,7 @@ export function createAuditController(service: AuditService) {
           status: result.status,
           duplicate: result.duplicate,
           ...(result.statusToken ? { statusToken: result.statusToken } : {}),
+          ...(result.reportToken ? { reportToken: result.reportToken } : {}),
           thankYou: THANK_YOU,
         },
       });

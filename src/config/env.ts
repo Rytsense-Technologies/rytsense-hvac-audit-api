@@ -67,17 +67,38 @@ const appSchema = dbSchema.extend({
   RATE_LIMIT_WINDOW_MINUTES: intFromEnv(15, 1, 1440),
   RATE_LIMIT_API_MAX: intFromEnv(100, 1, 100000),
   RATE_LIMIT_SUBMIT_MAX: intFromEnv(5, 1, 10000),
+  /** Report polling (GET /api/v1/reports/current) has its own per-IP budget per window. */
+  RATE_LIMIT_REPORT_MAX: intFromEnv(300, 1, 100000),
   DUPLICATE_WINDOW_MINUTES: intFromEnv(10, 0, 1440),
   CRM_PROVIDER: optionalString,
+  /** Shared Google Apps Script web app that writes website leads to the Google Sheet. Optional. */
+  LEAD_SHEET_WEBHOOK_URL: optionalString.refine((v) => v === undefined || /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(v), 'LEAD_SHEET_WEBHOOK_URL must be a https://script.google.com/macros/s/<id>/exec URL'),
+  /** Days an instant preview report stays readable; its snapshot is purged after that. Max 30. */
+  REPORT_TTL_DAYS: intFromEnv(30, 1, 30),
   // Future integrations (Milestone 3+). Accepted and kept out of logs; never required now.
   GOOGLE_PLACES_API_KEY: optionalString,
   PAGESPEED_API_KEY: optionalString,
+  GOOGLE_PAGESPEED_API_KEY: optionalString,
   DATAFORSEO_LOGIN: optionalString,
   DATAFORSEO_PASSWORD: optionalString,
+  OPENAI_API_KEY: optionalString,
+  GEMINI_API_KEY: optionalString,
+  PERPLEXITY_API_KEY: optionalString,
+  ANTHROPIC_API_KEY: optionalString,
+  ANTHROPIC_MODEL: optionalString,
+  ANTHROPIC_TIMEOUT_MS: intFromEnv(45_000, 1_000, 120_000),
+  ANTHROPIC_MAX_TOKENS: intFromEnv(2500, 256, 8192),
+  ADMIN_API_KEY: optionalString,
 });
 
 const workerSchema = dbSchema.extend({
   GOOGLE_PLACES_API_KEY: optionalString,
+  PAGESPEED_API_KEY: optionalString,
+  GOOGLE_PAGESPEED_API_KEY: optionalString,
+  LEAD_SHEET_WEBHOOK_URL: optionalString.refine((v) => v === undefined || /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(v), 'LEAD_SHEET_WEBHOOK_URL must be a https://script.google.com/macros/s/<id>/exec URL'),
+  OPENAI_API_KEY: optionalString,
+  GEMINI_API_KEY: optionalString,
+  PERPLEXITY_API_KEY: optionalString,
 });
 
 export interface DbConfig {
@@ -91,20 +112,37 @@ export interface DbConfig {
 
 export interface WorkerConfig extends DbConfig {
   googlePlacesApiKey: string | undefined;
+  pagespeedApiKey: string | undefined;
+  leadSheetWebhookUrl: string | undefined;
+  openAiApiKey: string | undefined;
+  geminiApiKey: string | undefined;
+  perplexityApiKey: string | undefined;
 }
 
 export interface AppConfig extends DbConfig {
   port: number;
   frontendOrigins: string[];
   trustProxy: number;
-  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number };
+  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number; reportMax?: number };
   duplicateWindowMinutes: number;
   crmProvider: string | undefined;
+  leadSheetWebhookUrl: string | undefined;
+  reportTtlDays: number;
+  adminApiKey: string | undefined;
+  anthropic?: {
+    apiKey: string | undefined;
+    model: string;
+    timeoutMs: number;
+    maxTokens: number;
+  };
   integrations: {
     googlePlacesApiKey: string | undefined;
     pagespeedApiKey: string | undefined;
     dataForSeoLogin: string | undefined;
     dataForSeoPassword: string | undefined;
+    openAiApiKey: string | undefined;
+    geminiApiKey: string | undefined;
+    perplexityApiKey: string | undefined;
   };
 }
 
@@ -143,6 +181,11 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
   return {
     ...toDbConfig(parsed.data),
     googlePlacesApiKey: parsed.data.GOOGLE_PLACES_API_KEY,
+    pagespeedApiKey: parsed.data.GOOGLE_PAGESPEED_API_KEY ?? parsed.data.PAGESPEED_API_KEY,
+    leadSheetWebhookUrl: parsed.data.LEAD_SHEET_WEBHOOK_URL,
+    openAiApiKey: parsed.data.OPENAI_API_KEY,
+    geminiApiKey: parsed.data.GEMINI_API_KEY,
+    perplexityApiKey: parsed.data.PERPLEXITY_API_KEY,
   };
 }
 
@@ -200,14 +243,26 @@ export function loadConfig(env: Env = process.env): AppConfig {
     port: e.PORT,
     frontendOrigins: origins,
     trustProxy: e.TRUST_PROXY,
-    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX },
+    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX, reportMax: e.RATE_LIMIT_REPORT_MAX },
     duplicateWindowMinutes: e.DUPLICATE_WINDOW_MINUTES,
     crmProvider: e.CRM_PROVIDER,
+    leadSheetWebhookUrl: e.LEAD_SHEET_WEBHOOK_URL,
+    reportTtlDays: e.REPORT_TTL_DAYS,
+    adminApiKey: e.ADMIN_API_KEY,
+    anthropic: {
+      apiKey: e.ANTHROPIC_API_KEY,
+      model: e.ANTHROPIC_MODEL ?? 'claude-sonnet-4-20250514',
+      timeoutMs: e.ANTHROPIC_TIMEOUT_MS,
+      maxTokens: e.ANTHROPIC_MAX_TOKENS,
+    },
     integrations: {
       googlePlacesApiKey: e.GOOGLE_PLACES_API_KEY,
-      pagespeedApiKey: e.PAGESPEED_API_KEY,
+      pagespeedApiKey: e.GOOGLE_PAGESPEED_API_KEY ?? e.PAGESPEED_API_KEY,
       dataForSeoLogin: e.DATAFORSEO_LOGIN,
       dataForSeoPassword: e.DATAFORSEO_PASSWORD,
+      openAiApiKey: e.OPENAI_API_KEY,
+      geminiApiKey: e.GEMINI_API_KEY,
+      perplexityApiKey: e.PERPLEXITY_API_KEY,
     },
   };
 }

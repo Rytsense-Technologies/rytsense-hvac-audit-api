@@ -40,6 +40,16 @@ export interface AuditCollectRow {
   city: string | null;
   zip: string | null;
   neighborhood: string | null;
+  gbp_address?: string | null;
+  gbp_phone?: string | null;
+  gbp_website?: string | null;
+  gbp_rating?: string | number | null;
+  gbp_review_count?: number | null;
+  gbp_primary_type?: string | null;
+  gbp_types?: string[];
+  gbp_opening_hours?: unknown;
+  gbp_location?: { latitude: number; longitude: number } | null;
+  collection_diagnostics?: Record<string, unknown>;
 }
 
 export interface AuditEnrichmentUpdate {
@@ -48,6 +58,16 @@ export interface AuditEnrichmentUpdate {
   city?: string | null;
   zip?: string | null;
   neighborhood?: string | null;
+  gbpAddress?: string | null;
+  gbpPhone?: string | null;
+  gbpWebsite?: string | null;
+  gbpRating?: number | null;
+  gbpReviewCount?: number | null;
+  gbpPrimaryType?: string | null;
+  gbpTypes?: string[] | null;
+  gbpOpeningHours?: unknown;
+  gbpLocation?: { latitude: number; longitude: number } | null;
+  collectionDiagnostics?: Record<string, unknown> | null;
 }
 
 export async function insertAudit(db: Queryable, audit: NewAudit): Promise<AuditSummaryRow> {
@@ -124,7 +144,17 @@ export async function findForCollectionById(
        business_name,
        city,
        zip,
-       neighborhood
+       neighborhood,
+       gbp_address,
+       gbp_phone,
+       gbp_website,
+       gbp_rating,
+       gbp_review_count,
+       gbp_primary_type,
+       gbp_types,
+       gbp_opening_hours,
+       gbp_location,
+       collection_diagnostics
      FROM audits
      WHERE id = $1`,
     [id],
@@ -144,9 +174,41 @@ export async function updateAuditEnrichment(db: Queryable, id: string, update: A
        city = COALESCE($4, city),
        zip = COALESCE($5, zip),
        neighborhood = COALESCE($6, neighborhood),
+       gbp_address = COALESCE($7, gbp_address),
+       gbp_phone = COALESCE($8, gbp_phone),
+       gbp_website = COALESCE($9, gbp_website),
+       gbp_rating = COALESCE($10, gbp_rating),
+       gbp_review_count = COALESCE($11, gbp_review_count),
+       gbp_primary_type = COALESCE($12, gbp_primary_type),
+       gbp_types = CASE WHEN $13::text[] IS NOT NULL AND array_length($13::text[], 1) > 0 THEN $13::text[] ELSE gbp_types END,
+       gbp_opening_hours = COALESCE($14::jsonb, gbp_opening_hours),
+       gbp_location = COALESCE($15::jsonb, gbp_location),
+       collection_diagnostics = COALESCE($16::jsonb, collection_diagnostics),
        updated_at = now()
      WHERE id = $1`,
-    [id, update.placeId ?? null, update.businessName ?? null, update.city ?? null, update.zip ?? null, update.neighborhood ?? null],
+    [
+      id,
+      update.placeId ?? null,
+      update.businessName ?? null,
+      update.city ?? null,
+      update.zip ?? null,
+      update.neighborhood ?? null,
+      update.gbpAddress ?? null,
+      update.gbpPhone ?? null,
+      update.gbpWebsite ?? null,
+      update.gbpRating ?? null,
+      update.gbpReviewCount ?? null,
+      update.gbpPrimaryType ?? null,
+      update.gbpTypes ?? null,
+      update.gbpOpeningHours !== undefined ? JSON.stringify(update.gbpOpeningHours) : null,
+      update.gbpLocation !== undefined && update.gbpLocation !== null ? JSON.stringify(update.gbpLocation) : null,
+      update.collectionDiagnostics !== undefined && update.collectionDiagnostics !== null ? JSON.stringify(update.collectionDiagnostics) : null,
+    ],
   );
   return rowCount === 1;
+}
+
+/** Replace the status token hash (idempotent replay issues a fresh status token). */
+export async function rotateStatusTokenHash(db: Queryable, id: string, tokenHash: string): Promise<void> {
+  await db.query('UPDATE audits SET status_token_hash = $2, updated_at = now() WHERE id = $1', [id, tokenHash]);
 }

@@ -57,6 +57,22 @@ Enforced twice: `canTransition()` in `src/types/audit.ts` and the `audits_guard_
 - Checksums (CRLF normalised) stop the run if an applied file was edited, or if the database has a migration the code does not know.
 - Never edit an applied migration. Add a new file. Never put `DROP TABLE`, `TRUNCATE` or `DELETE FROM` in a migration without explicit approval and a backup; a test scans for these.
 
+## Migration 0002: instant report and Sheet sync (not yet applied to production)
+
+Additive only (`ADD COLUMN` with defaults, new `CHECK`s and indexes); no existing column, constraint or row changes. Frozen 2026-12-17, sha256 `2fb64a771e6fe154097ddfe890f363d9d961c56f55353c0a9e9824ac890113b0`.
+
+| Column | Purpose |
+|---|---|
+| `leads.submitted_company`, `qualifiers`, `consent_client_at` | Live form fields (company typed, optional qualifiers, browser consent time) |
+| `leads.sheet_sync_status`, `sheet_synced_at`, `sheet_last_error` | Google Sheet mirror state: `not_configured`, `pending`, `synced`, `failed` |
+| `reports.kind` | `instant_preview` (automatic) or `reviewed` (default, future phase) |
+| `reports.preview_status` | `pending`, `ready`, `failed`, `expired` (purged: snapshot removed) |
+| `reports.generated_at`, `expires_at` | When the preview was built; when it stops being readable (at most 30 days) |
+
+`reports.report_url_token_hash` for an instant preview is `sha256("report-token:v1:" + token)`; status tokens use `token:v1:`.
+
+Order: apply 0002, then deploy the code that uses it at once. Old code reports `/readyz` 503 once 0002 is applied (unknown migration) but keeps accepting submissions; new code without 0002 cannot insert submissions.
+
 ## Catalogue versioning
 
 See README section 9. Changing checks.json: edit the file, change its `version`, run `npm run db:seed`. New audits use the version bundled with the running code; existing audits keep theirs. The old version's rows stay (foreign keys protect them).
