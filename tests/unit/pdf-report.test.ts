@@ -3,6 +3,8 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 
 import { createApp } from '../../src/app';
+import type { Queryable } from '../../src/db/pool';
+import { findReportsForPdfByTokenHash, findReviewedByTokenHash } from '../../src/repositories/report.repository';
 import { createPdfReportService, renderAuditPdfBuffer, sanitizePdfFilename } from '../../src/services/pdf-report.service';
 import type { PublicSnapshot } from '../../src/services/report-snapshot';
 import type { ReviewedReportSnapshot } from '../../src/services/reviewed-report.service';
@@ -292,6 +294,9 @@ describe('GET /api/v1/reports/pdf endpoint', () => {
       rows: [
         {
           audit_id: AUDIT_ID,
+          matched_kind: 'instant_preview',
+          matched_preview_status: 'ready',
+          matched_expires_at: new Date(Date.now() + 86_400_000),
           kind: 'instant_preview',
           preview_status: 'ready',
           expires_at: new Date(Date.now() + 86_400_000),
@@ -301,6 +306,9 @@ describe('GET /api/v1/reports/pdf endpoint', () => {
         },
         {
           audit_id: AUDIT_ID,
+          matched_kind: 'instant_preview',
+          matched_preview_status: 'ready',
+          matched_expires_at: new Date(Date.now() + 86_400_000),
           kind: 'reviewed',
           preview_status: null,
           expires_at: null,
@@ -358,5 +366,69 @@ describe('GET /api/v1/reports/pdf endpoint', () => {
     const docs = await request(app).get('/api-docs.json');
     expect(docs.status).toBe(200);
     expect(docs.body.paths['/api/v1/reports/pdf'].get.responses['200'].content['application/pdf']).toBeDefined();
+  });
+});
+
+describe('client-facing reviewed report reads require approval', () => {
+  function fakeDb(rows: unknown[]): Queryable & { sql: string[] } {
+    const sql: string[] = [];
+    return {
+      sql,
+      query: async (text: string) => {
+        sql.push(text);
+        return { rows: rows as never[], rowCount: rows.length };
+      },
+    } as Queryable & { sql: string[] };
+  }
+
+  const instantRow = (matchedKind: 'instant_preview' | 'reviewed') => ({
+    audit_id: AUDIT_ID,
+    matched_kind: matchedKind,
+    matched_preview_status: matchedKind === 'instant_preview' ? 'ready' : null,
+    matched_expires_at: null,
+    kind: 'instant_preview',
+    preview_status: 'ready',
+    expires_at: new Date(Date.now() + 86_400_000),
+    snapshot: makeInstantSnapshot(2),
+    approved_at: null,
+    generated_at: new Date('2026-12-17T10:00:00Z'),
+  });
+  const reviewedRow = (matchedKind: 'instant_preview' | 'reviewed', approvedAt: Date | null) => ({
+    audit_id: AUDIT_ID,
+    matched_kind: matchedKind,
+    matched_preview_status: matchedKind === 'instant_preview' ? 'ready' : null,
+    matched_expires_at: null,
+    kind: 'reviewed',
+    preview_status: null,
+    expires_at: null,
+    snapshot: makeReviewedSnapshot(),
+    approved_at: approvedAt,
+    generated_at: new Date('2026-12-17T12:00:00Z'),
+  });
+
+  it('PDF bundle drops an unapproved reviewed snapshot when opened with the instant token', async () => {
+    const bundle = await findReportsForPdfByTokenHash(fakeDb([instantRow('instant_preview'), reviewedRow('instant_preview', null)]), 'h');
+    expect(bundle).not.toBeNull();
+    expect(bundle!.reviewed_snapshot).toBeNull();
+    expect(bundle!.instant_snapshot).not.toBeNull();
+  });
+
+  it('PDF bundle resolves nothing for the token of an unapproved reviewed report', async () => {
+    const bundle = await findReportsForPdfByTokenHash(fakeDb([instantRow('reviewed'), reviewedRow('reviewed', null)]), 'h');
+    expect(bundle).toBeNull();
+  });
+
+  it('PDF bundle keeps an approved reviewed snapshot', async () => {
+    const approvedAt = new Date('2026-12-17T12:05:00Z');
+    const bundle = await findReportsForPdfByTokenHash(fakeDb([instantRow('reviewed'), reviewedRow('reviewed', approvedAt)]), 'h');
+    expect(bundle!.matched_kind).toBe('reviewed');
+    expect(bundle!.reviewed_snapshot).not.toBeNull();
+    expect(bundle!.reviewed_approved_at).toEqual(approvedAt);
+  });
+
+  it('reviewed report lookup filters on approved_at', async () => {
+    const db = fakeDb([]);
+    expect(await findReviewedByTokenHash(db, 'h')).toBeNull();
+    expect(db.sql[0]).toContain('approved_at IS NOT NULL');
   });
 });

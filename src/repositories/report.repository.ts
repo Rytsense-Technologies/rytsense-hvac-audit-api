@@ -175,8 +175,8 @@ export async function upsertReviewedReport(
        next_fixes = EXCLUDED.next_fixes,
        directories = EXCLUDED.directories,
        snapshot = EXCLUDED.snapshot,
-       approved_by = EXCLUDED.approved_by,
-       approved_at = EXCLUDED.approved_at`,
+       approved_by = COALESCE(EXCLUDED.approved_by, reports.approved_by),
+       approved_at = COALESCE(EXCLUDED.approved_at, reports.approved_at)`,
     [
       params.auditId,
       params.tokenHash,
@@ -204,10 +204,14 @@ export async function upsertReviewedReport(
   );
 }
 
+/**
+ * Client-facing read: only an approved reviewed report is returned. An unapproved one looks
+ * the same as an unknown token, so a draft never reaches the client.
+ */
 export async function findReviewedByTokenHash(db: Queryable, tokenHash: string): Promise<ReviewedReportRow | null> {
   const { rows } = await db.query<ReviewedReportRow>(
     `SELECT audit_id, kind, snapshot, approved_by, approved_at, generated_at
-     FROM reports WHERE report_url_token_hash = $1 AND kind = 'reviewed'`,
+     FROM reports WHERE report_url_token_hash = $1 AND kind = 'reviewed' AND approved_at IS NOT NULL`,
     [tokenHash],
   );
   return rows[0] ?? null;
@@ -228,10 +232,15 @@ export interface PdfReportBundleRow {
 
 /**
  * Resolve both instant_preview and reviewed rows for an audit from either report token.
+ * Client-facing: a reviewed row that has not been approved is ignored, and its own token
+ * resolves to nothing.
  */
 export async function findReportsForPdfByTokenHash(db: Queryable, tokenHash: string): Promise<PdfReportBundleRow | null> {
   const { rows } = await db.query<{
     audit_id: string;
+    matched_kind: 'instant_preview' | 'reviewed';
+    matched_preview_status: PreviewStatus | null;
+    matched_expires_at: Date | null;
     kind: 'instant_preview' | 'reviewed';
     preview_status: PreviewStatus | null;
     expires_at: Date | null;
@@ -245,7 +254,8 @@ export async function findReportsForPdfByTokenHash(db: Queryable, tokenHash: str
        WHERE report_url_token_hash = $1
        LIMIT 1
      )
-     SELECT m.audit_id, r.kind, r.preview_status, r.expires_at, r.snapshot, r.approved_at, r.generated_at
+     SELECT m.audit_id, m.kind AS matched_kind, m.preview_status AS matched_preview_status, m.expires_at AS matched_expires_at,
+            r.kind, r.preview_status, r.expires_at, r.snapshot, r.approved_at, r.generated_at
      FROM matched m
      JOIN reports r ON r.audit_id = m.audit_id`,
     [tokenHash],
@@ -255,13 +265,14 @@ export async function findReportsForPdfByTokenHash(db: Queryable, tokenHash: str
 
   const matched = rows[0]!;
   const instantRow = rows.find((r) => r.kind === 'instant_preview');
-  const reviewedRow = rows.find((r) => r.kind === 'reviewed');
+  const reviewedRow = rows.find((r) => r.kind === 'reviewed' && r.approved_at !== null);
+  if (matched.matched_kind === 'reviewed' && !reviewedRow) return null;
 
   return {
     audit_id: matched.audit_id,
-    matched_kind: matched.kind,
-    matched_preview_status: matched.preview_status,
-    matched_expires_at: matched.expires_at,
+    matched_kind: matched.matched_kind,
+    matched_preview_status: matched.matched_preview_status,
+    matched_expires_at: matched.matched_expires_at,
     instant_snapshot: (instantRow?.snapshot as PublicSnapshot | null) ?? null,
     instant_preview_status: instantRow?.preview_status ?? null,
     instant_generated_at: instantRow?.generated_at ?? null,
