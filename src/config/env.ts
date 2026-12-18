@@ -239,6 +239,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     // stops anyone believing leads are being pushed to a CRM when they are not.
     problems.push(`CRM_PROVIDER is set to "${e.CRM_PROVIDER}" but no CRM integration is implemented yet. Leave it empty until marketing supplies the CRM details (see docs/MILESTONE-2-CHECKLIST.md).`);
   }
+  if (e.NODE_ENV === 'production' && e.ADMIN_API_KEY !== undefined && e.ADMIN_API_KEY.length < 32) {
+    // Unset leaves the admin API disabled; a short key is refused rather than left guessable.
+    problems.push('ADMIN_API_KEY must be at least 32 characters in production');
+  }
   if ((e.DATAFORSEO_LOGIN === undefined) !== (e.DATAFORSEO_PASSWORD === undefined)) {
     problems.push('DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD must be set together');
   }
