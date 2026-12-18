@@ -90,6 +90,7 @@ notepad .env
 | `RATE_LIMIT_WINDOW_MINUTES` / `RATE_LIMIT_API_MAX` / `RATE_LIMIT_SUBMIT_MAX` | no | Defaults 15 / 100 / 5 |
 | `DUPLICATE_WINDOW_MINUTES` | no | Identical submissions within this window return the first audit. Default 10 |
 | `LOG_LEVEL` | no | `debug`, `info` (default), `warn`, `error`, `silent` |
+| `AI_VISIBILITY_MAX_TOKENS` | no | Output-token cap per AI visibility answer. Default 1024 |
 | `CRM_PROVIDER` | **leave empty** | Startup fails if set: no CRM integration exists yet |
 | `GOOGLE_PLACES_API_KEY`, `PAGESPEED_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | no | Milestone 3 placeholders, unused |
 | `TEST_DATABASE_URL` | tests only | Disposable database whose name contains `test` |

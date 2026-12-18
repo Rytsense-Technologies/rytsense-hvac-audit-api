@@ -26,6 +26,7 @@ export function buildWorkerHandlers(config: WorkerConfig): Record<string, JobHan
         openAiApiKey: config.openAiApiKey,
         geminiApiKey: config.geminiApiKey,
         perplexityApiKey: config.perplexityApiKey,
+        maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
     }),
     [JOB_TYPES.auditWebsite]: createAuditWebsiteHandler({
