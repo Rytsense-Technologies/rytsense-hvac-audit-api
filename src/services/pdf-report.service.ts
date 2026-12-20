@@ -24,6 +24,7 @@ import { findForCollectionById, type AuditCollectRow } from '../repositories/aud
 import { findReportsForPdfByTokenHash, type PdfReportBundleRow } from '../repositories/report.repository';
 import { findRivalsByAuditId, type RivalRow } from '../repositories/rivals.repository';
 import { hashReportToken } from '../utils/crypto';
+import { LruCache } from '../utils/lru-cache';
 import { AppError, ConflictError, NotFoundError } from '../utils/errors';
 import type { PublicSnapshot, ReportItem } from './report-snapshot';
 import type { ReviewedFixItem, ReviewedReportSnapshot } from './reviewed-report.service';
@@ -681,8 +682,44 @@ export function renderAuditPdfBuffer(input: {
   });
 }
 
-export function createPdfReportService(deps: { pool: Pool; now?: () => Date }): PdfReportService {
+export interface PdfCacheOptions {
+  /** Rendered PDFs kept in memory (default 20). */
+  maxEntries?: number;
+  /** How long a rendered PDF is reused (default 10 minutes). */
+  ttlMs?: number;
+}
+
+/**
+ * Version of everything a PDF is rendered from. Both report rows bump updated_at on every
+ * change, including the collector's in-place patch of the instant snapshot, so a new key
+ * means new content; generated_at alone would miss those patches.
+ */
+export function pdfCacheKey(bundle: PdfReportBundleRow): string {
+  const version = (d: Date | null | undefined) => (d ? d.toISOString() : '-');
+  return [
+    bundle.audit_id,
+    version(bundle.instant_updated_at ?? bundle.instant_generated_at),
+    version(bundle.reviewed_updated_at ?? bundle.reviewed_generated_at),
+  ].join('|');
+}
+
+export function createPdfReportService(deps: { pool: Pool; now?: () => Date; cache?: PdfCacheOptions }): PdfReportService {
   const now = deps.now ?? (() => new Date());
+  // Holds the render promise, so concurrent downloads of one report share a single render.
+  const rendered = new LruCache<Promise<GeneratedPdf>>(deps.cache?.maxEntries ?? 20, deps.cache?.ttlMs ?? 10 * 60_000);
+
+  async function render(bundle: PdfReportBundleRow, instant: PublicSnapshot | null, reviewed: ReviewedReportSnapshot | null): Promise<GeneratedPdf> {
+    const audit = await findForCollectionById(deps.pool, bundle.audit_id);
+    const [rivals, aiAnswers] = reviewed
+      ? [[], []]
+      : await Promise.all([
+          findRivalsByAuditId(deps.pool, bundle.audit_id).catch(() => []),
+          findAiAnswersByAuditId(deps.pool, bundle.audit_id).catch(() => []),
+        ]);
+    const filename = sanitizePdfFilename(reviewed?.business.name ?? audit?.business_name ?? reviewed?.business.website ?? instant?.business.website);
+    const buffer = await renderAuditPdfBuffer({ instant, reviewed, audit, rivals, aiAnswers, generatedAt: now() });
+    return { filename, buffer };
+  }
 
   return {
     async generateByToken(token) {
@@ -709,17 +746,14 @@ export function createPdfReportService(deps: { pool: Pool; now?: () => Date }): 
         throw new NotFoundError('Report content is not available.');
       }
 
-      const audit = await findForCollectionById(deps.pool, bundle.audit_id);
-      const [rivals, aiAnswers] = reviewed
-        ? [[], []]
-        : await Promise.all([
-            findRivalsByAuditId(deps.pool, bundle.audit_id).catch(() => []),
-            findAiAnswersByAuditId(deps.pool, bundle.audit_id).catch(() => []),
-          ]);
-      const filename = sanitizePdfFilename(reviewed?.business.name ?? audit?.business_name ?? reviewed?.business.website ?? instant?.business.website);
-      const buffer = await renderAuditPdfBuffer({ instant, reviewed, audit, rivals, aiAnswers, generatedAt: now() });
-
-      return { filename, buffer };
+      // Access checks above run on every request; only the rendering is reused.
+      const key = pdfCacheKey(bundle);
+      const cached = rendered.get(key);
+      if (cached) return cached;
+      const pending = render(bundle, instant, reviewed);
+      rendered.set(key, pending);
+      pending.catch(() => rendered.delete(key));
+      return pending;
     },
   };
 }

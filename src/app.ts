@@ -107,6 +107,8 @@ export function createApp(deps: AppDeps): Express {
       reportService,
       {
         poll: createRateLimiter({ windowMinutes: window, max: config.rateLimit.reportMax ?? 300, message: 'Too many report requests. Please wait a moment and try again.' }),
+        // Each PDF is a full render on the API's event loop, so it gets a much smaller budget.
+        pdf: createRateLimiter({ windowMinutes: window, max: config.rateLimit.pdfMax ?? 10, message: 'Too many PDF downloads. Please try again later.' }),
       },
       reviewedReportService,
       pdfReportService,

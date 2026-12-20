@@ -238,9 +238,12 @@ export interface PdfReportBundleRow {
   instant_snapshot: PublicSnapshot | null;
   instant_preview_status: PreviewStatus | null;
   instant_generated_at: Date | null;
+  /** Changes whenever the row changes (incl. in-place snapshot patches): a cache version. */
+  instant_updated_at: Date | null;
   reviewed_snapshot: Record<string, unknown> | null;
   reviewed_approved_at: Date | null;
   reviewed_generated_at: Date | null;
+  reviewed_updated_at: Date | null;
 }
 
 /**
@@ -260,6 +263,7 @@ export async function findReportsForPdfByTokenHash(db: Queryable, tokenHash: str
     snapshot: Record<string, unknown> | null;
     approved_at: Date | null;
     generated_at: Date | null;
+    updated_at: Date | null;
   }>(
     `WITH matched AS (
        SELECT audit_id, kind, preview_status, expires_at
@@ -268,7 +272,7 @@ export async function findReportsForPdfByTokenHash(db: Queryable, tokenHash: str
        LIMIT 1
      )
      SELECT m.audit_id, m.kind AS matched_kind, m.preview_status AS matched_preview_status, m.expires_at AS matched_expires_at,
-            r.kind, r.preview_status, r.expires_at, r.snapshot, r.approved_at, r.generated_at
+            r.kind, r.preview_status, r.expires_at, r.snapshot, r.approved_at, r.generated_at, r.updated_at
      FROM matched m
      JOIN reports r ON r.audit_id = m.audit_id`,
     [tokenHash],
@@ -289,8 +293,10 @@ export async function findReportsForPdfByTokenHash(db: Queryable, tokenHash: str
     instant_snapshot: (instantRow?.snapshot as PublicSnapshot | null) ?? null,
     instant_preview_status: instantRow?.preview_status ?? null,
     instant_generated_at: instantRow?.generated_at ?? null,
+    instant_updated_at: instantRow?.updated_at ?? null,
     reviewed_snapshot: reviewedRow?.snapshot ?? null,
     reviewed_approved_at: reviewedRow?.approved_at ?? null,
     reviewed_generated_at: reviewedRow?.generated_at ?? null,
+    reviewed_updated_at: reviewedRow?.updated_at ?? null,
   };
 }

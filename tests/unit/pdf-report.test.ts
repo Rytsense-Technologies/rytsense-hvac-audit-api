@@ -10,6 +10,7 @@ import type { PublicSnapshot } from '../../src/services/report-snapshot';
 import type { ReviewedReportSnapshot } from '../../src/services/reviewed-report.service';
 import { newToken } from '../../src/utils/crypto';
 import { silentLogger } from '../../src/utils/logger';
+import { LruCache } from '../../src/utils/lru-cache';
 
 const AUDIT_ID = '11111111-1111-4111-8111-111111111111';
 const LEAD_ID = '22222222-2222-4222-8222-222222222222';
@@ -432,5 +433,102 @@ describe('client-facing reviewed report reads require approval', () => {
     const db = fakeDb([]);
     expect(await findReviewedByTokenHash(db, 'h')).toBeNull();
     expect(db.sql[0]).toContain('approved_at IS NOT NULL');
+  });
+});
+
+describe('PDF render cache and rate limit', () => {
+  const token = newToken();
+
+  function bundlePool(state: { updatedAt: Date; expiresAt: Date }) {
+    const counts = { renders: 0 };
+    const pool = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM matched m')) {
+          const row = {
+            audit_id: AUDIT_ID,
+            matched_kind: 'instant_preview',
+            matched_preview_status: 'ready',
+            matched_expires_at: state.expiresAt,
+            kind: 'instant_preview',
+            preview_status: 'ready',
+            expires_at: state.expiresAt,
+            snapshot: makeInstantSnapshot(2),
+            approved_at: null,
+            generated_at: new Date('2026-12-17T10:00:00Z'),
+            updated_at: state.updatedAt,
+          };
+          return { rows: [row], rowCount: 1 };
+        }
+        if (sql.includes('FROM audits')) {
+          counts.renders++; // one audit read per render
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    } as unknown as Pool;
+    return { pool, counts };
+  }
+
+  it('renders once per report version and re-renders when the report row changes', async () => {
+    const state = { updatedAt: new Date('2026-12-17T10:00:00Z'), expiresAt: new Date(Date.now() + 86_400_000) };
+    const { pool, counts } = bundlePool(state);
+    const svc = createPdfReportService({ pool });
+
+    const [a, b] = await Promise.all([svc.generateByToken(token), svc.generateByToken(token)]);
+    const c = await svc.generateByToken(token);
+    expect(counts.renders).toBe(1);
+    expect(b.buffer).toBe(a.buffer);
+    expect(c.buffer).toBe(a.buffer);
+
+    state.updatedAt = new Date('2026-12-17T11:00:00Z'); // e.g. the collector patched the snapshot
+    await svc.generateByToken(token);
+    expect(counts.renders).toBe(2);
+  });
+
+  it('still checks expiry on every request, even when a render is cached', async () => {
+    const state = { updatedAt: new Date('2026-12-17T10:00:00Z'), expiresAt: new Date(Date.now() + 86_400_000) };
+    const { pool } = bundlePool(state);
+    const svc = createPdfReportService({ pool });
+    await svc.generateByToken(token);
+
+    state.expiresAt = new Date(Date.now() - 1000);
+    await expect(svc.generateByToken(token)).rejects.toMatchObject({ status: 410, code: 'report_expired' });
+  });
+
+  it('LruCache evicts the least recently used entry and expires old ones', () => {
+    let clock = 0;
+    const cache = new LruCache<number>(2, 100, () => clock);
+    cache.set('a', 1);
+    cache.set('b', 2);
+    expect(cache.get('a')).toBe(1); // a is now most recent
+    cache.set('c', 3);
+    expect(cache.get('b')).toBeUndefined();
+    expect(cache.get('a')).toBe(1);
+    clock = 150;
+    expect(cache.get('c')).toBeUndefined();
+    expect(cache.size).toBe(1);
+  });
+
+  it('gives GET /reports/pdf its own small per-IP limit', async () => {
+    let calls = 0;
+    const app = createApp({
+      config: { nodeEnv: 'test', frontendOrigins: ['http://localhost:3000'], trustProxy: 0, rateLimit: { windowMinutes: 15, apiMax: 100, submitMax: 5, reportMax: 300, pdfMax: 2 }, duplicateWindowMinutes: 10 },
+      pool: { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as Pool,
+      logger: silentLogger,
+      migrationFiles: [],
+      pdfReportService: {
+        generateByToken: async () => {
+          calls++;
+          return { filename: 'r.pdf', buffer: Buffer.from('%PDF-1.4') };
+        },
+      },
+    });
+
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      statuses.push((await request(app).get('/api/v1/reports/pdf').set('Authorization', `Bearer ${token}`)).status);
+    }
+    expect(statuses).toEqual([200, 200, 429]);
+    expect(calls).toBe(2);
   });
 });

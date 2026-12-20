@@ -77,6 +77,8 @@ const appSchema = dbSchema.extend({
   RATE_LIMIT_SUBMIT_MAX: intFromEnv(5, 1, 10000),
   /** Report polling (GET /api/v1/reports/current) has its own per-IP budget per window. */
   RATE_LIMIT_REPORT_MAX: intFromEnv(300, 1, 100000),
+  /** PDF downloads (GET /api/v1/reports/pdf) per IP per window: each render is CPU-heavy. */
+  RATE_LIMIT_PDF_MAX: intFromEnv(10, 1, 10000),
   DUPLICATE_WINDOW_MINUTES: intFromEnv(10, 0, 1440),
   CRM_PROVIDER: optionalString,
   /** Shared Google Apps Script web app that writes website leads to the Google Sheet. Optional. */
@@ -145,7 +147,7 @@ export interface AppConfig extends DbConfig {
   port: number;
   frontendOrigins: string[];
   trustProxy: number;
-  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number; reportMax?: number };
+  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number; reportMax?: number; pdfMax?: number };
   duplicateWindowMinutes: number;
   crmProvider: string | undefined;
   leadSheetWebhookUrl: string | undefined;
@@ -280,7 +282,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     port: e.PORT,
     frontendOrigins: origins,
     trustProxy: e.TRUST_PROXY,
-    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX, reportMax: e.RATE_LIMIT_REPORT_MAX },
+    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX, reportMax: e.RATE_LIMIT_REPORT_MAX, pdfMax: e.RATE_LIMIT_PDF_MAX },
     duplicateWindowMinutes: e.DUPLICATE_WINDOW_MINUTES,
     crmProvider: e.CRM_PROVIDER,
     leadSheetWebhookUrl: e.LEAD_SHEET_WEBHOOK_URL,
