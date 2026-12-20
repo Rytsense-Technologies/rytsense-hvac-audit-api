@@ -28,6 +28,7 @@ export function buildWorkerHandlers(config: WorkerConfig): Record<string, JobHan
         perplexityApiKey: config.perplexityApiKey,
         maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
+      ...(config.aiSpend ? { aiSpend: config.aiSpend } : {}),
     }),
     [JOB_TYPES.auditWebsite]: createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.pagespeedApiKey }),

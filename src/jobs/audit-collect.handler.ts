@@ -19,10 +19,12 @@ import { upsertAiAnswers, type AiAnswerInput } from '../repositories/ai-answers.
 import { upsertCheckResults, type PersistableCheckResult } from '../repositories/check-results.repository';
 import { updateLeadEnrichment } from '../repositories/lead.repository';
 import { upsertRivals, type RivalInput } from '../repositories/rivals.repository';
-import type { AiVisibilityService } from '../services/ai-visibility.service';
+import { findReusableAiAnswers, reserveDailyAiVisibilityRun } from '../repositories/ai-visibility-runs.repository';
+import type { AiRunContext, AiVisibilityService } from '../services/ai-visibility.service';
 import type { GbpResolver } from '../services/gbp-resolver.service';
 import type { PlacesService, VerifiedPlaceDetails } from '../services/places.service';
 import type { AuditStatus } from '../types/audit';
+import type { Logger } from '../utils/logger';
 import { PermanentJobError, type JobHandler } from './worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -33,6 +35,107 @@ export interface AuditCollectDeps {
   gbpResolver: GbpResolver;
   placesService: PlacesService;
   aiVisibilityService?: AiVisibilityService;
+  /** Spend controls for AI visibility. Defaults to DEFAULT_AI_SPEND_LIMITS. */
+  aiSpend?: AiSpendLimits;
+}
+
+export interface AiSpendLimits {
+  /** Audits per UTC day allowed to make paid AI visibility calls (AI_VISIBILITY_DAILY_LIMIT). */
+  dailyLimit: number;
+  /** Stored answers for the same audit or Google place younger than this are reused (AI_VISIBILITY_REUSE_DAYS). */
+  reuseDays: number;
+}
+
+export const DEFAULT_AI_SPEND_LIMITS: AiSpendLimits = { dailyLimit: 200, reuseDays: 7 };
+
+type AiProvider = 'openai' | 'gemini' | 'perplexity';
+type AiRunStatus = 'completed' | 'partial' | 'failed' | 'not_configured' | 'not_collected';
+
+interface AiVisibilityOutcome {
+  answers: AiAnswerInput[];
+  status: AiRunStatus;
+  engines: Array<{
+    provider: AiProvider;
+    status: 'completed' | 'partial' | 'failed' | 'not_configured';
+    promptsAttempted: number;
+    answersCollected: number;
+    error?: string;
+  }>;
+  /** Set when the daily budget stopped new paid calls; shown to the reviewer in diagnostics. */
+  budget?: { status: 'daily_limit_reached'; limit: number; reusedAnswers: number };
+}
+
+const NO_AI_VISIBILITY: AiVisibilityOutcome = { answers: [], status: 'not_collected', engines: [] };
+
+const toProvider = (e: string): AiProvider => (e === 'ChatGPT' ? 'openai' : e === 'Gemini' ? 'gemini' : 'perplexity');
+
+/**
+ * Run AI visibility with its spend controls:
+ *   - answers stored in the last `reuseDays` for this audit or the same Google place are scored
+ *     again instead of asking the engines (so a retry does not repeat calls that succeeded);
+ *   - the first new paid call takes a slot of the daily budget; past the limit, only reused
+ *     answers count and the audit still goes on to manual review, with the reason recorded;
+ *   - answers are stored as soon as the run ends, before the rest of the job can fail.
+ */
+async function collectAiVisibility(
+  pool: Pool,
+  service: AiVisibilityService,
+  limits: AiSpendLimits,
+  params: { auditId: string; placeId: string; ctx: AiRunContext; logger: Logger },
+): Promise<AiVisibilityOutcome> {
+  const { auditId, logger } = params;
+  const reusableAnswers = await findReusableAiAnswers(pool, { auditId, placeId: params.placeId, withinDays: limits.reuseDays });
+  const aiRes = await service.runVisibilityChecks(params.ctx, {
+    reusableAnswers,
+    reservePaidCalls: async () => {
+      const decision = await reserveDailyAiVisibilityRun(pool, auditId, limits.dailyLimit);
+      if (!decision.allowed) logger.warn('AI visibility daily budget reached; skipping new paid calls', { auditId, used: decision.used, limit: decision.limit });
+      return decision.allowed;
+    },
+  });
+
+  if (aiRes.answers.length > 0) {
+    await withTransaction(pool, (client) => upsertAiAnswers(client, auditId, aiRes.answers));
+  }
+  const budget = aiRes.paidCallsSkipped ? { status: 'daily_limit_reached' as const, limit: limits.dailyLimit, reusedAnswers: aiRes.reusedAnswers } : undefined;
+  if (budget && aiRes.answers.length === 0) {
+    return { ...NO_AI_VISIBILITY, budget };
+  }
+
+  const engines: AiVisibilityOutcome['engines'] = aiRes.engineStatuses.map((es) => ({
+    provider: toProvider(es.engine),
+    status:
+      es.status === 'not_configured'
+        ? 'not_configured'
+        : es.status === 'error'
+          ? 'failed'
+          : es.answersCollected < es.promptsAttempted
+            ? 'partial'
+            : 'completed',
+    promptsAttempted: es.promptsAttempted,
+    answersCollected: es.answersCollected,
+    ...(es.error ? { error: es.error } : {}),
+  }));
+
+  const configured = engines.filter((e) => e.status !== 'not_configured');
+  const status: AiRunStatus =
+    configured.length === 0
+      ? 'not_configured'
+      : configured.every((e) => e.status === 'completed')
+        ? 'completed'
+        : configured.some((e) => e.answersCollected > 0)
+          ? 'partial'
+          : 'failed';
+
+  logger.info('ai visibility run finished', {
+    auditId,
+    aiStatus: status,
+    answersCollected: aiRes.answers.length,
+    reusedAnswers: aiRes.reusedAnswers,
+    paidCallsSkipped: aiRes.paidCallsSkipped,
+    engines: engines.map((e) => ({ provider: e.provider, status: e.status, collected: e.answersCollected })),
+  });
+  return { answers: aiRes.answers, status, engines, ...(budget ? { budget } : {}) };
 }
 
 function extractAuditId(job: { audit_id: string | null; payload: Record<string, unknown> }): string | null {
@@ -418,63 +521,22 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       }
     }
 
-    let aiAnswers: AiAnswerInput[] = [];
-    let aiStatus: 'completed' | 'partial' | 'failed' | 'not_configured' | 'not_collected' = 'not_collected';
-    let aiEngines: Array<{
-      provider: 'openai' | 'gemini' | 'perplexity';
-      status: 'completed' | 'partial' | 'failed' | 'not_configured';
-      promptsAttempted: number;
-      answersCollected: number;
-      error?: string;
-    }> = [];
-
-    if (deps.aiVisibilityService && details.businessName && details.city) {
-      const rivalCat = resolveRivalCategoryQuery(details, audit.website);
-      const aiRes = await deps.aiVisibilityService.runVisibilityChecks({
-        businessName: details.businessName,
-        city: details.city,
-        zip: details.zip,
-        neighborhood: details.neighborhood,
-        rivalNames: rivals.map((r) => r.name),
-        businessCategory: rivalCat.includes('software') ? 'software_it' : 'hvac',
-      });
-      aiAnswers = aiRes.answers;
-      const toProvider = (e: string): 'openai' | 'gemini' | 'perplexity' =>
-        e === 'ChatGPT' ? 'openai' : e === 'Gemini' ? 'gemini' : 'perplexity';
-
-      aiEngines = aiRes.engineStatuses.map((es) => ({
-        provider: toProvider(es.engine),
-        status:
-          es.status === 'not_configured'
-            ? 'not_configured'
-            : es.status === 'error'
-              ? 'failed'
-              : es.answersCollected < es.promptsAttempted
-                ? 'partial'
-                : 'completed',
-        promptsAttempted: es.promptsAttempted,
-        answersCollected: es.answersCollected,
-        ...(es.error ? { error: es.error } : {}),
-      }));
-
-      const configured = aiEngines.filter((e) => e.status !== 'not_configured');
-      if (configured.length === 0) {
-        aiStatus = 'not_configured';
-      } else if (configured.every((e) => e.status === 'completed')) {
-        aiStatus = 'completed';
-      } else if (configured.some((e) => e.answersCollected > 0)) {
-        aiStatus = 'partial';
-      } else {
-        aiStatus = 'failed';
-      }
-
-      logger.info('ai visibility run finished', {
-        auditId,
-        aiStatus,
-        answersCollected: aiAnswers.length,
-        engines: aiEngines.map((e) => ({ provider: e.provider, status: e.status, collected: e.answersCollected })),
-      });
-    }
+    const ai = deps.aiVisibilityService && details.businessName && details.city
+      ? await collectAiVisibility(pool, deps.aiVisibilityService, deps.aiSpend ?? DEFAULT_AI_SPEND_LIMITS, {
+          auditId,
+          placeId: details.placeId,
+          ctx: {
+            businessName: details.businessName,
+            city: details.city,
+            zip: details.zip,
+            neighborhood: details.neighborhood,
+            rivalNames: rivals.map((r) => r.name),
+            businessCategory: resolveRivalCategoryQuery(details, audit.website).includes('software') ? 'software_it' : 'hvac',
+          },
+          logger,
+        })
+      : NO_AI_VISIBILITY;
+    const { answers: aiAnswers, status: aiStatus, engines: aiEngines } = ai;
 
     const checkResults = buildGbpAndAiCheckResults({
       details,
@@ -489,6 +551,7 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       ...(rivalsError ? { rivalsError } : {}),
       aiStatus,
       aiEngines,
+      ...(ai.budget ? { aiBudget: ai.budget } : {}),
     };
 
     await completeEnrichmentTransaction(pool, {

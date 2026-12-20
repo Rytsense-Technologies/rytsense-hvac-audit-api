@@ -33,6 +33,7 @@ export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, J
         perplexityApiKey: config.integrations.perplexityApiKey,
         maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
+      ...(config.aiSpend ? { aiSpend: config.aiSpend } : {}),
     }),
     [JOB_TYPES.auditWebsite]: createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.integrations.pagespeedApiKey }),

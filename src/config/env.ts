@@ -59,6 +59,14 @@ const dbSchema = z.object({
   LOG_LEVEL: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['debug', 'info', 'warn', 'error', 'silent']).default('info')),
 });
 
+/** Spend controls for AI visibility, read by whichever process runs audit.collect. */
+const aiSpendSchema = {
+  /** Audits per UTC day allowed to make new paid AI visibility calls. 0 stops new calls. */
+  AI_VISIBILITY_DAILY_LIMIT: intFromEnv(200, 0, 100_000),
+  /** Stored AI visibility answers for the same Google place younger than this are reused. */
+  AI_VISIBILITY_REUSE_DAYS: intFromEnv(7, 1, 30),
+};
+
 const appSchema = dbSchema.extend({
   PORT: intFromEnv(4311, 1, 65535),
   FRONTEND_ORIGINS: z.string({ error: 'FRONTEND_ORIGINS is required' }).trim().min(1, 'FRONTEND_ORIGINS is required'),
@@ -90,6 +98,7 @@ const appSchema = dbSchema.extend({
   ANTHROPIC_MAX_TOKENS: intFromEnv(2500, 256, 8192),
   /** Output-token cap on each AI visibility answer (OpenAI, Gemini, Perplexity) to bound cost per audit. */
   AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
+  ...aiSpendSchema,
   ADMIN_API_KEY: optionalString,
 });
 
@@ -102,6 +111,7 @@ const workerSchema = dbSchema.extend({
   GEMINI_API_KEY: optionalString,
   PERPLEXITY_API_KEY: optionalString,
   AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
+  ...aiSpendSchema,
 });
 
 export interface DbConfig {
@@ -121,6 +131,12 @@ export interface WorkerConfig extends DbConfig {
   geminiApiKey: string | undefined;
   perplexityApiKey: string | undefined;
   aiVisibilityMaxTokens?: number;
+  aiSpend?: AiSpendConfig;
+}
+
+export interface AiSpendConfig {
+  dailyLimit: number;
+  reuseDays: number;
 }
 
 export interface AppConfig extends DbConfig {
@@ -134,6 +150,7 @@ export interface AppConfig extends DbConfig {
   reportTtlDays: number;
   adminApiKey: string | undefined;
   aiVisibilityMaxTokens?: number;
+  aiSpend?: AiSpendConfig;
   anthropic?: {
     apiKey: string | undefined;
     model: string;
@@ -179,6 +196,11 @@ export function loadDbConfig(env: Env = process.env): DbConfig {
   return toDbConfig(parsed.data);
 }
 
+const toAiSpendConfig = (e: { AI_VISIBILITY_DAILY_LIMIT: number; AI_VISIBILITY_REUSE_DAYS: number }): AiSpendConfig => ({
+  dailyLimit: e.AI_VISIBILITY_DAILY_LIMIT,
+  reuseDays: e.AI_VISIBILITY_REUSE_DAYS,
+});
+
 /** Config for background worker: database settings plus optional collector API keys. */
 export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
   const parsed = workerSchema.safeParse(env);
@@ -192,6 +214,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     geminiApiKey: parsed.data.GEMINI_API_KEY,
     perplexityApiKey: parsed.data.PERPLEXITY_API_KEY,
     aiVisibilityMaxTokens: parsed.data.AI_VISIBILITY_MAX_TOKENS,
+    aiSpend: toAiSpendConfig(parsed.data),
   };
 }
 
@@ -260,6 +283,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     reportTtlDays: e.REPORT_TTL_DAYS,
     adminApiKey: e.ADMIN_API_KEY,
     aiVisibilityMaxTokens: e.AI_VISIBILITY_MAX_TOKENS,
+    aiSpend: toAiSpendConfig(e),
     anthropic: {
       apiKey: e.ANTHROPIC_API_KEY,
       model: e.ANTHROPIC_MODEL ?? 'claude-sonnet-4-20250514',
