@@ -556,7 +556,7 @@ export function createReviewedReportService(deps: { pool: Pool; now?: () => Date
       const reportStatus: ReviewedReportSnapshot['reportStatus'] =
         aiVisibilityStatus === 'partial' || aiVisibilityStatus === 'failed' || competitorStatus === 'failed'
           ? 'partial'
-          : auditStatus === 'approved' || auditStatus === 'sent'
+          : auditStatus === 'approved'
             ? 'completed'
             : 'in_review';
 
