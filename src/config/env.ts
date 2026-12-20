@@ -100,6 +100,8 @@ const appSchema = dbSchema.extend({
   AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
   ...aiSpendSchema,
   ADMIN_API_KEY: optionalString,
+  /** Cloudflare Turnstile secret. When set, POST /api/v1/audits requires a valid widget token. */
+  TURNSTILE_SECRET_KEY: optionalString,
 });
 
 const workerSchema = dbSchema.extend({
@@ -149,6 +151,8 @@ export interface AppConfig extends DbConfig {
   leadSheetWebhookUrl: string | undefined;
   reportTtlDays: number;
   adminApiKey: string | undefined;
+  /** Unset: no human check on the audit form (behaviour unchanged). */
+  turnstileSecretKey?: string;
   aiVisibilityMaxTokens?: number;
   aiSpend?: AiSpendConfig;
   anthropic?: {
@@ -282,6 +286,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     leadSheetWebhookUrl: e.LEAD_SHEET_WEBHOOK_URL,
     reportTtlDays: e.REPORT_TTL_DAYS,
     adminApiKey: e.ADMIN_API_KEY,
+    ...(e.TURNSTILE_SECRET_KEY ? { turnstileSecretKey: e.TURNSTILE_SECRET_KEY } : {}),
     aiVisibilityMaxTokens: e.AI_VISIBILITY_MAX_TOKENS,
     aiSpend: toAiSpendConfig(e),
     anthropic: {

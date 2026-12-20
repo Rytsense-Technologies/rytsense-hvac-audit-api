@@ -15,6 +15,7 @@ import { loadCatalogue } from './hvac-audit/scoring';
 import { corsAllowlist } from './middleware/cors';
 import { errorHandler, notFound, optionalJson, requireJson } from './middleware/error-handler';
 import { createRateLimiter } from './middleware/rate-limit';
+import { turnstileGuard } from './middleware/turnstile';
 import { requestId } from './middleware/request-id';
 import { requestLogger } from './middleware/request-logger';
 import { auditRoutes } from './routes/audit.routes';
@@ -30,7 +31,7 @@ import { createCrmService, type CrmService } from './services/crm.service';
 import type { Logger } from './utils/logger';
 
 export type AppSettings = Pick<AppConfig, 'nodeEnv' | 'frontendOrigins' | 'trustProxy' | 'rateLimit' | 'duplicateWindowMinutes'> &
-  Partial<Pick<AppConfig, 'reportTtlDays' | 'leadSheetWebhookUrl' | 'adminApiKey' | 'anthropic'>>;
+  Partial<Pick<AppConfig, 'reportTtlDays' | 'leadSheetWebhookUrl' | 'adminApiKey' | 'anthropic' | 'turnstileSecretKey'>>;
 
 export interface AppDeps {
   config: AppSettings;
@@ -44,6 +45,8 @@ export interface AppDeps {
   reviewedReportService?: ReviewedReportService;
   pdfReportService?: PdfReportService;
   anthropicReviewClient?: AnthropicReviewClient;
+  /** Fetch used for Cloudflare Turnstile verification (tests). */
+  turnstileFetch?: typeof fetch;
 }
 
 export const JSON_BODY_LIMIT = '10kb';
@@ -127,6 +130,7 @@ export function createApp(deps: AppDeps): Express {
     express.json({ limit: JSON_BODY_LIMIT, strict: true, type: 'application/json' }),
     auditRoutes(auditService, {
       submit: createRateLimiter({ windowMinutes: window, max: config.rateLimit.submitMax, message: 'Too many audit requests from this network. Please try again later.' }),
+      verifyHuman: turnstileGuard({ secretKey: config.turnstileSecretKey, logger, ...(deps.turnstileFetch ? { fetchImpl: deps.turnstileFetch } : {}) }),
     }),
   );
 

@@ -73,6 +73,12 @@ describe('loadConfig', () => {
     expect(problems({ ...base, AI_VISIBILITY_REUSE_DAYS: '0' }).join()).toMatch(/AI_VISIBILITY_REUSE_DAYS/);
   });
 
+  it('leaves Turnstile off unless TURNSTILE_SECRET_KEY is set', () => {
+    expect(loadConfig(base).turnstileSecretKey).toBeUndefined();
+    expect(loadConfig({ ...base, TURNSTILE_SECRET_KEY: '' }).turnstileSecretKey).toBeUndefined();
+    expect(loadConfig({ ...base, TURNSTILE_SECRET_KEY: 'test-secret' }).turnstileSecretKey).toBe('test-secret');
+  });
+
   it('database scripts need only the database settings', () => {
     expect(loadDbConfig({ DATABASE_URL: base.DATABASE_URL }).migrationDatabaseUrl).toBe(base.DATABASE_URL);
     expect(loadDbConfig({ DATABASE_URL: base.DATABASE_URL, MIGRATION_DATABASE_URL: 'postgresql://u@direct.neon.tech/db' }).migrationDatabaseUrl).toBe('postgresql://u@direct.neon.tech/db');

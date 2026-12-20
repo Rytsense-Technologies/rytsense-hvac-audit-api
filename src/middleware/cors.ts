@@ -22,7 +22,7 @@ export function corsAllowlist(origins: readonly string[]): RequestHandler[] {
   const headers = cors({
     origin: (origin, cb) => cb(null, origin !== undefined && allowed.has(origin)),
     methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Idempotency-Key', 'Authorization', 'X-Request-Id'],
+    allowedHeaders: ['Content-Type', 'Idempotency-Key', 'Authorization', 'X-Request-Id', 'CF-Turnstile-Response'],
     exposedHeaders: ['X-Request-Id', 'RateLimit', 'RateLimit-Policy', 'Retry-After'],
     credentials: false,
     maxAge: 600,
