@@ -44,10 +44,18 @@ function main(): void {
   loadDotEnv();
   const config = loadWorkerConfig();
   const logger = createLogger({ level: config.logLevel, base: { service: 'rytsense-hvac-audit-worker' } });
-  const pool = createPool(config, logger, { applicationName: 'rytsense-hvac-audit-worker', max: 2 });
+  // Two claim loops (main + audit.website lane), each holding at most one connection at a time.
+  const pool = createPool(config, logger, { applicationName: 'rytsense-hvac-audit-worker', max: 3 });
 
   const handlers = buildWorkerHandlers(config);
-  const worker = createWorker({ pool, logger, handlers, giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler } });
+  const worker = createWorker({
+    pool,
+    logger,
+    handlers,
+    giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler },
+    // Instant reports get their own loop, so a long audit.collect run cannot delay them.
+    lanes: [[JOB_TYPES.auditWebsite]],
+  });
   worker.start();
 
   let shuttingDown = false;

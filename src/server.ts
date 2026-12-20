@@ -59,7 +59,14 @@ function main(): void {
 
   const handlers = buildEmbeddedWorkerHandlers(config);
 
-  const worker = createWorker({ pool, logger, handlers, giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler } });
+  const worker = createWorker({
+    pool,
+    logger,
+    handlers,
+    giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler },
+    // Instant reports get their own loop, so a long audit.collect run cannot delay them.
+    lanes: [[JOB_TYPES.auditWebsite]],
+  });
 
   const app = createApp({ config, pool, logger });
   let maintenance: Maintenance | undefined;
