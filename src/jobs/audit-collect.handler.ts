@@ -663,8 +663,9 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
           }),
         ],
       )
-      .catch(() => {
-        /* non-fatal if preview row does not exist or in minimal unit mocks */
+      .catch((err: unknown) => {
+        // Non-fatal: the audit is already in review. Logged so a stale instant report is traceable.
+        logger.warn('could not patch the instant preview with collected data', { auditId, error: err instanceof Error ? err.message : String(err) });
       });
   };
 
