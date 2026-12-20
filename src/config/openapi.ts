@@ -585,6 +585,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
                     properties: {
                       approve: { type: 'boolean', default: false },
                       actor: { type: 'string', example: 'reviewer@rytsense' },
+                      rotateToken: { type: 'boolean', default: false, description: 'Issue a new `reportToken` and end the old link. By default a regeneration keeps the existing token.' },
                     },
                   },
                 },
@@ -592,7 +593,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
             },
             responses: {
               '200': {
-                description: 'Reviewed report generated with a new `reportToken`.',
+                description: 'Reviewed report generated. `reportToken` is returned on the first generation (or with `rotateToken`); on a regeneration it is null and `reportTokenReused` is true, because the existing link keeps working.',
               },
               '400': {
                 description: 'Invalid audit UUID or malformed JSON body.',
@@ -608,6 +609,10 @@ export function buildOpenApiSpec(): Record<string, unknown> {
               },
               '404': {
                 description: 'Audit not found.',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+              '409': {
+                description: 'The audit is already `approved` or `sent` (`report_already_approved`): its reviewed report is what the client sees and is not regenerated.',
                 content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
               },
               '415': {

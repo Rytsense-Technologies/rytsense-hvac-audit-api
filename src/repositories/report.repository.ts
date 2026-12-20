@@ -122,11 +122,19 @@ export interface ReviewedReportRow {
   generated_at: Date | null;
 }
 
+/**
+ * Insert or refresh the reviewed report of an audit.
+ *   - The report token is kept across regenerations, so a link already sent keeps working;
+ *     `tokenHash` is stored only for a new row or when `rotateToken` is true.
+ *   - An approved row is never replaced by an unapproved snapshot (`stored` is then false).
+ * `tokenIssued` says whether `tokenHash` is now the row's token.
+ */
 export async function upsertReviewedReport(
   db: Queryable,
   params: {
     auditId: string;
     tokenHash: string;
+    rotateToken?: boolean;
     score: AuditScore;
     aiScore: number | null;
     aiDiagnostics: Record<string, unknown>;
@@ -137,8 +145,8 @@ export async function upsertReviewedReport(
     approvedAt: Date | null;
     generatedAt: Date;
   },
-): Promise<void> {
-  await db.query(
+): Promise<{ stored: boolean; tokenIssued: boolean }> {
+  const { rows, rowCount } = await db.query<{ token_issued: boolean }>(
     `INSERT INTO reports (
        audit_id, kind, preview_status, report_url_token_hash, generated_at, expires_at,
        found_score, found_earned, found_assessed, found_coverage, found_grade,
@@ -155,7 +163,8 @@ export async function upsertReviewedReport(
      )
      ON CONFLICT (audit_id, kind) DO UPDATE SET
        preview_status = NULL,
-       report_url_token_hash = EXCLUDED.report_url_token_hash,
+       report_url_token_hash = CASE WHEN $23 OR reports.report_url_token_hash IS NULL
+                                    THEN EXCLUDED.report_url_token_hash ELSE reports.report_url_token_hash END,
        generated_at = EXCLUDED.generated_at,
        expires_at = NULL,
        found_score = EXCLUDED.found_score,
@@ -176,7 +185,9 @@ export async function upsertReviewedReport(
        directories = EXCLUDED.directories,
        snapshot = EXCLUDED.snapshot,
        approved_by = COALESCE(EXCLUDED.approved_by, reports.approved_by),
-       approved_at = COALESCE(EXCLUDED.approved_at, reports.approved_at)`,
+       approved_at = COALESCE(EXCLUDED.approved_at, reports.approved_at)
+     WHERE reports.approved_at IS NULL OR EXCLUDED.approved_at IS NOT NULL
+     RETURNING (report_url_token_hash = $2) AS token_issued`,
     [
       params.auditId,
       params.tokenHash,
@@ -200,8 +211,10 @@ export async function upsertReviewedReport(
       JSON.stringify(params.snapshot),
       params.approvedBy,
       params.approvedAt,
+      params.rotateToken ?? false,
     ],
   );
+  return { stored: (rowCount ?? 0) > 0, tokenIssued: rows[0]?.token_issued === true };
 }
 
 /**
