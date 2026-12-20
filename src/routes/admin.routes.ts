@@ -4,7 +4,7 @@
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import type { Pool } from 'pg';
 
-import { JOB_TYPES, enqueueJob } from '../jobs/queue';
+import { JOB_TYPES, enqueueJob, hasActiveJob } from '../jobs/queue';
 import { findForCollectionById } from '../repositories/audit.repository';
 import type { AnthropicReviewClient } from '../services/claude-review.service';
 import type { ReviewedReportService } from '../services/reviewed-report.service';
@@ -200,7 +200,10 @@ export function adminRoutes(deps: {
       const audit = await findForCollectionById(dbPool, id.value);
       if (!audit) throw new NotFoundError('Audit not found.');
 
-      if (audit.status === 'new' || audit.status === 'collecting') {
+      // A `collecting` audit whose collect job is gone (failed or given up) can be re-run;
+      // while one is queued or running, a second would only race it.
+      const collectActive = audit.status === 'new' || (audit.status === 'collecting' && (await hasActiveJob(dbPool, { auditId: id.value, type: JOB_TYPES.auditCollect })));
+      if (collectActive) {
         throw new ConflictError(
           `Cannot re-enrich an audit in status ${audit.status}; initial collection is still pending or in progress.`,
           'collection_in_progress',

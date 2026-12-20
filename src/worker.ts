@@ -4,7 +4,7 @@
  */
 import { ConfigError, loadDotEnv, loadWorkerConfig, type WorkerConfig } from './config/env';
 import { createPool } from './db/pool';
-import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { auditCollectGiveUpHandler, createAuditCollectHandler } from './jobs/audit-collect.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
 import { JOB_TYPES } from './jobs/queue';
@@ -47,7 +47,7 @@ function main(): void {
   const pool = createPool(config, logger, { applicationName: 'rytsense-hvac-audit-worker', max: 2 });
 
   const handlers = buildWorkerHandlers(config);
-  const worker = createWorker({ pool, logger, handlers });
+  const worker = createWorker({ pool, logger, handlers, giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler } });
   worker.start();
 
   let shuttingDown = false;

@@ -6,7 +6,7 @@
 import { createApp } from './app';
 import { ConfigError, loadConfig, loadDotEnv, type AppConfig } from './config/env';
 import { createPool } from './db/pool';
-import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { auditCollectGiveUpHandler, createAuditCollectHandler } from './jobs/audit-collect.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
 import { createLeadSheetService } from './services/lead-sheet.service';
@@ -59,7 +59,7 @@ function main(): void {
 
   const handlers = buildEmbeddedWorkerHandlers(config);
 
-  const worker = createWorker({ pool, logger, handlers });
+  const worker = createWorker({ pool, logger, handlers, giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler } });
 
   const app = createApp({ config, pool, logger });
   let maintenance: Maintenance | undefined;

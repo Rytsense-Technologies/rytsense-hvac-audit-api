@@ -25,6 +25,7 @@ import type { GbpResolver } from '../services/gbp-resolver.service';
 import type { PlacesService, VerifiedPlaceDetails } from '../services/places.service';
 import type { AuditStatus } from '../types/audit';
 import type { Logger } from '../utils/logger';
+import type { Job } from './queue';
 import { PermanentJobError, type JobHandler } from './worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -339,7 +340,7 @@ async function completeEnrichmentTransaction(
 }
 
 export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
-  return async (job, { pool, logger }) => {
+  const collect: JobHandler = async (job, { pool, logger }) => {
     const auditId = extractAuditId(job);
     if (!auditId) {
       logger.warn('audit.collect rejected invalid job payload', { jobId: job.id });
@@ -666,4 +667,62 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
         /* non-fatal if preview row does not exist or in minimal unit mocks */
       });
   };
+
+  return async (job, ctx) => {
+    try {
+      await collect(job, ctx);
+    } catch (err) {
+      // Retries left, or the outcome was already decided: let the queue handle it as before.
+      if (err instanceof PermanentJobError || job.attempts < job.max_attempts) throw err;
+      throw await giveUpToManualReview(job, ctx, 'retries_exhausted', err);
+    }
+  };
+}
+
+/**
+ * Called by the worker when releaseStaleJobs gives up an audit.collect job whose worker died
+ * on its last attempt. Without this the audit would stay `collecting` with no job left.
+ */
+export const auditCollectGiveUpHandler: JobHandler = async (job, ctx) => {
+  await giveUpToManualReview(job, ctx, 'worker_stopped', new Error(job.last_error ?? 'Worker stopped responding'));
+};
+
+/**
+ * Last attempt failed: move the audit on to manual review (like the other manual-review
+ * paths) with the reason in collection_diagnostics, instead of leaving it `collecting`.
+ * Returns the error that marks the job permanently failed.
+ */
+async function giveUpToManualReview(
+  job: Job,
+  ctx: { pool: Pool; logger: Logger },
+  reason: 'retries_exhausted' | 'worker_stopped',
+  err: unknown,
+): Promise<unknown> {
+  const auditId = extractAuditId(job);
+  if (!auditId) return err;
+  const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+  const moved = await moveCollectingAuditToReview(ctx.pool, auditId, `worker:audit.collect:manual_review:${reason}`, {
+    collectStatus: reason,
+    collectError: message,
+    collectAttempts: job.attempts,
+  });
+  ctx.logger.warn('audit.collect gave up; audit routed to manual review', { auditId, outcome: moved ? 'manual_review' : 'unchanged', reason, attempts: job.attempts });
+  return new PermanentJobError(`manual_review:${reason}`, message);
+}
+
+/**
+ * `new`/`collecting` -> `in_review`, merging `diagnostics` into collection_diagnostics.
+ * Returns false (and changes nothing) when the audit has already moved on or is gone.
+ */
+export async function moveCollectingAuditToReview(pool: Pool, auditId: string, actor: string, diagnostics: Record<string, unknown>): Promise<boolean> {
+  return withTransaction(pool, async (client) => {
+    await setAuditActor(client, actor);
+    const audit = await findForCollectionById(client, auditId);
+    if (!audit) return false;
+    if (audit.status === 'new' && !(await updateStatus(client, auditId, 'new', 'collecting'))) return false;
+    if (audit.status !== 'new' && audit.status !== 'collecting') return false;
+    if (!(await updateStatus(client, auditId, 'collecting', 'in_review'))) return false;
+    await updateAuditEnrichment(client, auditId, { collectionDiagnostics: { ...(audit.collection_diagnostics ?? {}), ...diagnostics } });
+    return true;
+  });
 }

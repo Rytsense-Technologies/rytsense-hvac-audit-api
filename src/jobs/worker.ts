@@ -31,6 +31,11 @@ export interface WorkerOptions {
   pool: Pool;
   logger: Logger;
   handlers: Record<string, JobHandler>;
+  /**
+   * Run when releaseStaleJobs marks a job of that type failed after its last attempt (its
+   * worker died), so the job's domain state is not left half-done. Errors are logged only.
+   */
+  giveUpHandlers?: Record<string, JobHandler>;
   pollIntervalMs?: number;
   staleAfterSeconds?: number;
   workerId?: string;
@@ -85,8 +90,22 @@ export function createWorker(opts: WorkerOptions): Worker {
     }
   }
 
+  async function releaseStale(): Promise<void> {
+    const { givenUp } = await releaseStaleJobs(opts.pool, opts.staleAfterSeconds ?? 900);
+    for (const job of givenUp) {
+      log.warn('stale job given up after its last attempt', { jobId: job.id, jobType: job.type, attempt: job.attempts });
+      const onGiveUp = opts.giveUpHandlers?.[job.type];
+      if (!onGiveUp) continue;
+      try {
+        await onGiveUp(job, { pool: opts.pool, logger: log.child({ jobId: job.id, jobType: job.type }) });
+      } catch (err) {
+        log.error('give-up handler failed', { jobId: job.id, jobType: job.type, err });
+      }
+    }
+  }
+
   async function tick(): Promise<number> {
-    await releaseStaleJobs(opts.pool, opts.staleAfterSeconds ?? 900);
+    await releaseStale();
 
     const claimToken = randomUUID();
 

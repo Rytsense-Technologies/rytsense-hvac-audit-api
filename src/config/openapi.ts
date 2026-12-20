@@ -625,7 +625,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
           post: {
             tags: ['Audits'],
             summary: 'Queue safe GBP/AI/rival re-enrichment (Admin)',
-            description: 'Enqueues an explicit `audit.collect` re-enrichment job for a `new`, `collecting`, or `in_review` audit. Refuses `approved` or `sent` audits (`409`). Requires `ADMIN_API_KEY` Bearer authorization.',
+            description: 'Enqueues an explicit `audit.collect` re-enrichment job for an `in_review` audit, or a `collecting` audit whose collect job is no longer queued or running (a stuck collection). Refuses `new` audits and `collecting` audits with an active collect job (`409 collection_in_progress`), and `approved` or `sent` audits (`409`). Requires `ADMIN_API_KEY` Bearer authorization.',
             security: [{ BearerToken: [] }],
             parameters: [
               {
