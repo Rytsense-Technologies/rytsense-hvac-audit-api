@@ -65,20 +65,41 @@ export interface CrawlResult {
   /** Why robots.txt could not be read, when it could not (for operator logs; never shown). */
   robotsError: string | null;
   sitemapFound: boolean | null;
+  /** Page addresses listed in the sitemap (capped). Addresses only; these pages are not fetched. */
+  sitemapUrls?: string[];
+  /** Every listed sitemap file was read, so sitemapUrls is the site's full own list of pages. */
+  sitemapComplete?: boolean;
   /** /favicon.ico answers with an image (browsers use it when no icon link is declared). */
   faviconFound: boolean | null;
   compressionSupported?: boolean | null;
   compressionEncoding?: string | null;
   links: { uniqueInternal: number; checked: number; broken: string[]; complete: boolean };
   budgetExhausted: boolean;
+  /** Homepage requests made: 2 when the first attempt hit a temporary failure and was retried. */
+  homepageAttempts?: number;
 }
+
+/** A retry gets a longer time limit than the first try, within the overall crawl budget. */
+export const HOMEPAGE_RETRY_TIMEOUT_MS = 15_000;
+const HOMEPAGE_RETRY_DELAY_MS = 1_000;
+/** Below this much time left, a retry could not finish usefully. */
+const MIN_RETRY_BUDGET_MS = 5_000;
+
+/** Failures worth one more try: the site was slow or briefly unavailable, not refusing us. */
+const isTemporaryError = (kind: FetchFailureKind) => kind === 'timeout' || kind === 'network';
+const isTemporaryStatus = (code: number) => code === 408 || code === 429 || code >= 500;
 
 /** Pages most likely to hold the things the Catch checks look for. */
 const PRIORITY = /contact|quote|estimate|book|schedul|service|repair|install|ac-|air-|heating|cooling|furnace|hvac|about|area|location|financ|emergency/i;
+const MAX_SITEMAP_FILES = 6;
+const MAX_SITEMAP_URLS = 2000;
+const locs = (xml: string) => [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)/gi)].map((m) => m[1]!.replace(/&amp;/g, '&'));
 const TEXT_TYPES = ['text/plain', 'text/html'] as const;
 const XML_TYPES = ['application/xml', 'text/xml', 'text/html'] as const;
 const ICON_TYPES = ['image/x-icon', 'image/vnd.microsoft.icon', 'image/ico', 'image/png', 'image/svg+xml', 'image/gif', 'image/jpeg', 'image/webp'] as const;
-const SKIP =/\.(pdf|jpe?g|png|gif|webp|svg|zip|docx?|xlsx?|mp4|mp3)(\?|$)|\/(wp-admin|wp-login|cart|checkout|account|login|feed)\b/i;
+// /cdn-cgi/ is Cloudflare's own path: /cdn-cgi/l/email-protection answers 404 to a crawler but is
+// rewritten into a working mailto: link in the browser, so it is never a broken link.
+const SKIP =/\.(pdf|jpe?g|png|gif|webp|svg|zip|docx?|xlsx?|mp4|mp3)(\?|$)|\/(wp-admin|wp-login|cart|checkout|account|login|feed)\b|\/cdn-cgi\//i;
 
 export function classifyError(err: unknown): FetchFailureKind {
   const msg = err instanceof Error ? err.message : String(err);
@@ -127,7 +148,7 @@ export function withHttpStatus(fetcher: Fetcher): Fetcher {
   };
 }
 
-export async function crawlWebsite(website: string, deps: { fetcher?: Fetcher; limits?: Partial<CrawlLimits>; now?: () => number } = {}): Promise<CrawlResult> {
+export async function crawlWebsite(website: string, deps: { fetcher?: Fetcher; limits?: Partial<CrawlLimits>; now?: () => number; sleep?: (ms: number) => Promise<void>; skipTechnicalProbes?: boolean } = {}): Promise<CrawlResult> {
   const limits = { ...DEFAULT_LIMITS, ...deps.limits };
   const fetcher = withHttpStatus(deps.fetcher ?? safeFetch);
   const now = deps.now ?? Date.now;
@@ -162,6 +183,8 @@ export async function crawlWebsite(website: string, deps: { fetcher?: Fetcher; l
     robotsSkipped: 0,
     robotsError: null,
     sitemapFound: null,
+    sitemapUrls: [],
+    sitemapComplete: false,
     faviconFound: null,
     compressionSupported: null,
     compressionEncoding: null,
@@ -213,14 +236,29 @@ export async function crawlWebsite(website: string, deps: { fetcher?: Fetcher; l
     return result;
   }
 
-  // 2. Homepage. Everything else depends on it.
-  let home: SafeFetchResult;
-  try {
-    home = await fetcher(website, opts());
-  } catch (err) {
-    result.homepageFailure = { kind: classifyError(err) };
-    return result;
+  // 2. Homepage. Everything else depends on it, so one slow answer must not lose the whole
+  // website section: a timeout, network error or temporary HTTP error (408, 429, 5xx) is
+  // retried once with a longer limit. A refusal (403) or missing page (404) is not retried.
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let home: SafeFetchResult | null = null;
+  result.homepageAttempts = 0;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    result.homepageAttempts = attempt;
+    const options = attempt === 1 ? opts() : { ...opts(), timeoutMs: Math.max(1, Math.min(HOMEPAGE_RETRY_TIMEOUT_MS, timeLeft())) };
+    let temporary = false;
+    try {
+      home = await fetcher(website, options);
+      temporary = isTemporaryStatus(home.statusCode);
+    } catch (err) {
+      home = null;
+      result.homepageFailure = { kind: classifyError(err) };
+      temporary = isTemporaryError(result.homepageFailure.kind);
+    }
+    if (!temporary || attempt === 2 || timeLeft() < MIN_RETRY_BUDGET_MS + HOMEPAGE_RETRY_DELAY_MS) break;
+    await sleep(HOMEPAGE_RETRY_DELAY_MS);
   }
+  if (!home) return result;
+  result.homepageFailure = null;
   if (!onSite(home.url)) {
     result.homepageFailure = { kind: 'off_site', statusCode: home.statusCode };
     return result;
@@ -283,14 +321,49 @@ export async function crawlWebsite(website: string, deps: { fetcher?: Fetcher; l
     const sitemapUrl = result.robotsTxt?.sitemaps[0] ?? `${origin}/sitemap.xml`;
     try {
       const r = await fetcher(sitemapUrl, opts(500_000, XML_TYPES));
-      result.sitemapFound = r.statusCode === 200 && /<(urlset|sitemapindex)[\s>]/i.test(r.body.toString('utf8'));
+      const xml = r.body.toString('utf8');
+      result.sitemapFound = r.statusCode === 200 && /<(urlset|sitemapindex)[\s>]/i.test(xml);
+      if (result.sitemapFound) {
+        const urls = new Set<string>();
+        let complete = (result.robotsTxt?.sitemaps.length ?? 0) <= 1;
+        const addAll = (list: string[]) => {
+          for (const u of list) {
+            if (urls.size >= MAX_SITEMAP_URLS) complete = false;
+            else if (onSite(u)) urls.add(u);
+          }
+        };
+        if (/<sitemapindex[\s>]/i.test(xml)) {
+          // Page sitemaps first: posts, tags and authors say nothing about services or locations.
+          const files = locs(xml).filter(onSite);
+          const pageFiles = files.filter((u) => !/(post_tag|category|author|tag|video|image|news)[^/]*\.xml/i.test(u));
+          if (pageFiles.length > MAX_SITEMAP_FILES) complete = false;
+          for (const file of pageFiles.slice(0, MAX_SITEMAP_FILES)) {
+            if (timeLeft() < 1500 || !isAllowed(robots, file)) {
+              complete = false;
+              break;
+            }
+            try {
+              const child = await fetcher(file, opts(500_000, XML_TYPES));
+              const body = child.body.toString('utf8');
+              if (child.statusCode === 200 && /<urlset[\s>]/i.test(body)) addAll(locs(body));
+              else complete = false;
+            } catch {
+              complete = false;
+            }
+          }
+        } else {
+          addAll(locs(xml));
+        }
+        result.sitemapUrls = [...urls];
+        result.sitemapComplete = complete && urls.size > 0;
+      }
       if (!result.sitemapFound && statusFailure(r.statusCode) === 'blocked') result.sitemapFound = null;
     } catch (err) {
       result.sitemapFound = classifyError(err) === 'too_large' ? true : null;
     }
   }
 
-  if (timeLeft() > 1500 && !homeSignals.favicon) {
+  if (timeLeft() > 1500 && !homeSignals.favicon && !deps.skipTechnicalProbes) {
     try {
       const r = await fetcher(`${origin}/favicon.ico`, opts(200_000, ICON_TYPES));
       result.faviconFound = r.statusCode === 200 && r.body.length > 0;
@@ -300,7 +373,7 @@ export async function crawlWebsite(website: string, deps: { fetcher?: Fetcher; l
     }
   }
 
-  if (timeLeft() > 1500) {
+  if (timeLeft() > 1500 && !deps.skipTechnicalProbes) {
     const parseEncoding = (headers: Record<string, string | string[] | undefined>) => {
       const enc = String(headers['content-encoding'] ?? '').toLowerCase().trim();
       return /\b(br|gzip|deflate|zstd)\b/.test(enc) ? enc : null;

@@ -104,7 +104,7 @@ Public instant preview report. Header `Authorization: Bearer <reportToken>` (256
 
 | Status | `data` |
 |---|---|
-| 200 | `{ status: "pending", retryAfterSeconds }` (also header `Retry-After`: 3 s for the first 20 s, then 5 s to 1 min, 10 s to 3 min, then 15 s), `{ status: "failed" }`, or `{ status: "ready", report }` |
+| 200 | `{ status: "pending", retryAfterSeconds }` (also header `Retry-After`: 3 s for the first 20 s, then 5 s to 1 min, 10 s to 3 min, then 15 s), `{ status: "failed" }`, or `{ status: "ready", report, growth? }` |
 | 401 | Missing or malformed token (`WWW-Authenticate: Bearer`) |
 | 404 | Unknown token |
 | 410 | `report_expired`: past `expires_at` (`REPORT_TTL_DAYS`, default and max 30) or purged |
@@ -113,3 +113,18 @@ Public instant preview report. Header `Authorization: Bearer <reportToken>` (256
 `failed` means the website job used all its attempts, hit a permanent error, or was given up after a worker crash; it is never decided by elapsed time alone.
 
 `report` never contains contact details, a business name, check IDs (F##, C##, T##), points, rule text or coverage. Shape: `version, kind, provisional (always true), provisionalLabel ("Provisional"), generatedAt, expiresAt, business { website }, scores { found, catch: { score, grade, checked, total } }, preliminaryNote, strengths[], topFixes[], nextFixes[], areas[{ name, score, result, finding, items[] }], technical[{ category, name, status, finding, impact, fix, evidence, tested }], notices[], attributions[], footer`. Each item: `name, score, status, label, found, todo { text, linkPhrase, linkUrl }, effort, impact, tested`. Show `provisionalLabel` prominently and every `attributions[]` line. See docs/INSTANT-REPORT.md.
+
+`growth` is the HVAC Growth Audit Report (docs/GROWTH-REPORT.md). It is optional and additive: `{ status: "preparing" }`, or `{ status: "ready", pdfReady, bookingUrl, report }` with `report { generatedAt, business, scores { overall, localSearch, website }, findings[], competitors, opportunities[], actionPlan[], notices[] }`. Each score is `{ score|null, status, completed, notChecked, applicable, limitedData }`. `report.business.name` is Google's public name or the website host, never the name typed in the form.
+
+## GET /api/v1/reports/pdf
+
+Same Bearer token. Returns the growth report PDF as an attachment; 409 `report_pending` while it is being prepared. Audits without a growth report still get the earlier PDF layout.
+
+## Admin: growth report
+
+Header `Authorization: Bearer <ADMIN_API_KEY>`.
+
+| Request | Answer |
+|---|---|
+| `POST /api/v1/admin/audits/:id/growth-report` | 202. Queues a new version from stored evidence. `queued: false` when one is already queued |
+| `GET /api/v1/admin/audits/:id/growth-reports` | 200. Version history: status, PDF status and attempts, scores, check counts, last error |

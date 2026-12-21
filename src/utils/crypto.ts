@@ -2,6 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export const sha256Hex = (input: string): string => createHash('sha256').update(input, 'utf8').digest('hex');
 
+export const sha256Bytes = (input: Buffer): string => createHash('sha256').update(input).digest('hex');
+
 /** An unguessable bearer token: 32 random bytes (256 bits), base64url. Only its hash is stored. */
 export const newToken = (): string => randomBytes(32).toString('base64url');
 

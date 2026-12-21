@@ -92,6 +92,7 @@ notepad .env
 | `LOG_LEVEL` | no | `debug`, `info` (default), `warn`, `error`, `silent` |
 | `CRM_PROVIDER` | **leave empty** | Startup fails if set: no CRM integration exists yet |
 | `GOOGLE_PLACES_API_KEY`, `PAGESPEED_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | no | Milestone 3 placeholders, unused |
+| `RYTSENSE_BOOKING_URL`, `RYTSENSE_WEBSITE_URL`, `RYTSENSE_CONTACT_EMAIL`, `RYTSENSE_CONTACT_PHONE` | no | Growth report call to action and contact details (docs/GROWTH-REPORT.md) |
 | `TEST_DATABASE_URL` | tests only | Disposable database whose name contains `test` |
 
 The process validates everything at startup and lists every problem without printing values. `.env` is git-ignored; never commit it, and never put a connection string in source code.

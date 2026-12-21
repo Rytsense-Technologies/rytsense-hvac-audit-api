@@ -7,6 +7,7 @@
  */
 import type { Pool } from 'pg';
 
+import { isMissingGrowthTable, purgeExpiredGrowthReports } from '../repositories/growth-report.repository';
 import { purgeExpiredPreviews } from '../repositories/report.repository';
 import type { Logger } from '../utils/logger';
 
@@ -20,6 +21,11 @@ export function startMaintenance(opts: { pool: Pool; logger: Logger; intervalMs?
   const runOnce = async () => {
     try {
       const purged = await purgeExpiredPreviews(opts.pool);
+      const growth = await purgeExpiredGrowthReports(opts.pool).catch((err: unknown) => {
+        if (!isMissingGrowthTable(err)) log.error('expired growth report purge failed', { err });
+        return 0;
+      });
+      if (growth > 0) log.info('expired growth reports purged', { purged: growth });
       if (purged > 0) log.info('expired instant previews purged', { purged });
       return purged;
     } catch (err) {

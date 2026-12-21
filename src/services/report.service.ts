@@ -18,12 +18,14 @@ import type { Pool } from 'pg';
 import { findPreviewByTokenHash } from '../repositories/report.repository';
 import { hashReportToken } from '../utils/crypto';
 import { AppError, NotFoundError } from '../utils/errors';
+import type { GrowthReportService, PublicGrowthState } from './growth/growth-report.service';
 import type { PublicSnapshot } from './report-snapshot';
 
 export type PublicReport =
   | { status: 'pending'; retryAfterSeconds: number }
   | { status: 'failed' }
-  | { status: 'ready'; report: PublicSnapshot };
+  /** `growth` is the HVAC Growth Audit Report; absent for audits created before it existed. */
+  | { status: 'ready'; report: PublicSnapshot; growth?: PublicGrowthState };
 
 export interface ReportService {
   getCurrent(token: string): Promise<PublicReport>;
@@ -40,7 +42,7 @@ export function pollDelaySeconds(ageMs: number): number {
   return 15;
 }
 
-export function createReportService(deps: { pool: Pool; now?: () => Date }): ReportService {
+export function createReportService(deps: { pool: Pool; growth?: Pick<GrowthReportService, 'getPublic'>; now?: () => Date }): ReportService {
   const now = deps.now ?? (() => new Date());
   return {
     async getCurrent(token) {
@@ -51,7 +53,11 @@ export function createReportService(deps: { pool: Pool; now?: () => Date }): Rep
       if (row.preview_status === 'expired' || (row.expires_at && row.expires_at.getTime() <= t)) {
         throw new AppError(410, 'This report has expired.', 'report_expired');
       }
-      if (row.preview_status === 'ready' && row.snapshot) return { status: 'ready', report: row.snapshot };
+      if (row.preview_status === 'ready' && row.snapshot) {
+        // The instant report must stay readable whatever happens to the growth report.
+        const growth = await deps.growth?.getPublic(row.audit_id).catch(() => null);
+        return { status: 'ready', report: row.snapshot, ...(growth ? { growth } : {}) };
+      }
       if (row.preview_status === 'failed') return { status: 'failed' };
       // No job, or a job that ended without producing the snapshot: nothing will fill it.
       if (row.job_status === null || row.job_status === 'failed' || row.job_status === 'cancelled' || row.job_status === 'succeeded') return { status: 'failed' };

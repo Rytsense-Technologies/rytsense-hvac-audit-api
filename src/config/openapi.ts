@@ -430,7 +430,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
           get: {
             tags: ['Reports'],
             summary: 'Poll provisional instant report',
-            description: 'Returns `pending` (with `Retry-After` header), `failed`, or `ready` provisional report (`Cache-Control: no-store`). Includes `scores.overall`, `summary`, `topFixes`, `nextFixes`, `areas`, and `technical` findings.',
+            description: 'Returns `pending` (with `Retry-After` header), `failed`, or `ready` provisional report (`Cache-Control: no-store`). Includes `scores.overall`, `summary`, `topFixes`, `nextFixes`, `areas`, and `technical` findings. A `ready` answer may also carry `growth`, the HVAC Growth Audit Report: `{ status: "preparing" }` or `{ status: "ready", pdfReady, bookingUrl, report }`. It is absent for audits without one.',
             security: [{ BearerToken: [] }],
             responses: {
               '200': {
@@ -497,8 +497,8 @@ export function buildOpenApiSpec(): Record<string, unknown> {
         '/api/v1/reports/pdf': {
           get: {
             tags: ['Reports'],
-            summary: 'Download unified HVAC Audit PDF report',
-            description: 'Generates and streams a single multi-page PDF combining the instant baseline, reviewed assessment (when available), technical findings, Google Business Profile, AI visibility, competitors, recommendations, and diagnostics (`Cache-Control: no-store, private`). Accepts either the instant or reviewed `reportToken`.',
+            summary: 'Download the HVAC Growth Audit Report PDF',
+            description: 'Returns the stored HVAC Growth Audit Report PDF. While it is being prepared the answer is `409` with code `report_pending`. Audits created before growth reports existed still get the earlier PDF, combining the instant baseline, reviewed assessment (when available), technical findings, Google Business Profile, AI visibility, competitors, recommendations, and diagnostics (`Cache-Control: no-store, private`). Accepts either the instant or reviewed `reportToken`.',
             security: [{ BearerToken: [] }],
             responses: {
               '200': {
@@ -618,6 +618,38 @@ export function buildOpenApiSpec(): Record<string, unknown> {
                 description: 'Admin API is not configured (`ADMIN_API_KEY` unset).',
                 content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
               },
+            },
+          },
+        },
+        '/api/v1/admin/audits/{id}/growth-report': {
+          post: {
+            tags: ['Audits'],
+            summary: 'Regenerate the growth report (Admin)',
+            description: 'Queues a new version of the growth report and PDF from the evidence already stored. Earlier versions are kept.',
+            security: [{ BearerToken: [] }],
+            parameters: [{ in: 'path', name: 'id', required: true, description: 'Audit UUID.', schema: { type: 'string', format: 'uuid' } }],
+            responses: {
+              '202': { description: 'Regeneration queued (or already active).' },
+              '401': { description: 'Missing admin Bearer token.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+              '403': { description: 'Invalid admin token.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+              '404': { description: 'Audit not found.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+              '503': { description: 'Admin API is not configured.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+            },
+          },
+        },
+        '/api/v1/admin/audits/{id}/growth-reports': {
+          get: {
+            tags: ['Audits'],
+            summary: 'Growth report version history (Admin)',
+            description: 'Versions with generation status, PDF status, attempts, scores and the last error. No report content.',
+            security: [{ BearerToken: [] }],
+            parameters: [{ in: 'path', name: 'id', required: true, description: 'Audit UUID.', schema: { type: 'string', format: 'uuid' } }],
+            responses: {
+              '200': { description: 'Version history.' },
+              '401': { description: 'Missing admin Bearer token.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+              '403': { description: 'Invalid admin token.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+              '404': { description: 'Audit not found.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+              '503': { description: 'Admin API is not configured.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
             },
           },
         },

@@ -21,6 +21,7 @@ import PDFDocument from 'pdfkit';
 import { aggregateAiAnswers, computeAiScore } from '../hvac-audit/scoring';
 import { findAiAnswersByAuditId, type AiAnswerDbRow } from '../repositories/ai-answers.repository';
 import { findForCollectionById, type AuditCollectRow } from '../repositories/audit.repository';
+import type { GrowthReportService } from './growth/growth-report.service';
 import { findReportsForPdfByTokenHash, type PdfReportBundleRow } from '../repositories/report.repository';
 import { findRivalsByAuditId, type RivalRow } from '../repositories/rivals.repository';
 import { hashReportToken } from '../utils/crypto';
@@ -404,7 +405,9 @@ export function renderAuditPdfBuffer(input: {
       const gy = doc.y;
       const gbpLines: Array<[string, string]> = [
         ['Business Name', safeText(reviewed?.business.name ?? (gbp as { name?: string })?.name ?? input.audit?.business_name, 'Not collected')],
-        ['Primary Category', safeText(reviewed?.business.primaryType ?? (gbp as { primaryType?: string })?.primaryType ?? input.audit?.gbp_primary_type, 'Not collected')],
+        // A reviewer's category is shown as given. Google's own label is shown only when it names
+        // an HVAC category: its API reports most HVAC companies as "General Contractor".
+        ['Primary Category', safeText(reviewed?.business.primaryType ?? hvacGoogleCategory((gbp as { primaryType?: string })?.primaryType ?? input.audit?.gbp_primary_type), 'Not checked')],
         ['Address', safeText(reviewed?.business.address ?? (gbp as { address?: string })?.address ?? input.audit?.gbp_address, 'Not collected')],
         ['Phone', safeText(reviewed?.business.phone ?? (gbp as { phone?: string })?.phone ?? input.audit?.gbp_phone, 'Not collected')],
         ['Website', safeText(reviewed?.business.website ?? (gbp as { website?: string })?.website ?? input.audit?.gbp_website ?? website, 'Not collected')],
@@ -681,7 +684,11 @@ export function renderAuditPdfBuffer(input: {
   });
 }
 
-export function createPdfReportService(deps: { pool: Pool; now?: () => Date }): PdfReportService {
+function hvacGoogleCategory(value: string | null | undefined): string | null {
+  return value && /hvac|heating|cooling|air[ _-]?condition|furnace/i.test(value) ? value : null;
+}
+
+export function createPdfReportService(deps: { pool: Pool; growth?: Pick<GrowthReportService, 'getPdf'>; now?: () => Date }): PdfReportService {
   const now = deps.now ?? (() => new Date());
 
   return {
@@ -698,6 +705,12 @@ export function createPdfReportService(deps: { pool: Pool; now?: () => Date }): 
       ) {
         throw new AppError(410, 'This report has expired.', 'report_expired');
       }
+
+      // The HVAC Growth Audit Report is the customer PDF. The older layout below is only used
+      // for audits that have no growth report.
+      const growth = await deps.growth?.getPdf(bundle.audit_id);
+      if (growth?.state === 'ready') return { filename: growth.filename, buffer: growth.buffer };
+      if (growth?.state === 'preparing') throw new ConflictError('Your report is still being prepared. Please try again shortly.', 'report_pending');
 
       const instant = bundle.instant_snapshot;
       const reviewed = bundle.reviewed_snapshot as ReviewedReportSnapshot | null;
