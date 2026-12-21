@@ -43,6 +43,15 @@ services:
         value: "30" # maximum 30; expired previews are purged hourly
       - key: RATE_LIMIT_REPORT_MAX
         value: "300" # report polls per IP per window, separate from the shared API limit
+      # HVAC Growth Audit Report branding. All optional; unset contact details are not shown.
+      - key: RYTSENSE_BOOKING_URL
+        sync: false # https booking page; empty = the audit's existing booking page
+      - key: RYTSENSE_WEBSITE_URL
+        sync: false
+      - key: RYTSENSE_CONTACT_EMAIL
+        sync: false
+      - key: RYTSENSE_CONTACT_PHONE
+        sync: false
       # Optional enrichment, AI visibility, and admin review keys (Milestone 3+). Never commit values.
       - key: GOOGLE_PLACES_API_KEY
         sync: false

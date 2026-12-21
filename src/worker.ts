@@ -1,11 +1,12 @@
 /**
  * Background worker entry point (Render Background Worker: `node dist/src/worker.js`).
- * Registers all supported job handlers (`audit.collect`, `audit.website`, `lead.sheet_sync`).
+ * Registers all supported job handlers (`audit.collect`, `audit.website`, `report.growth`, `lead.sheet_sync`).
  */
-import { ConfigError, loadDotEnv, loadWorkerConfig, type WorkerConfig } from './config/env';
+import { ConfigError, loadDotEnv, loadWorkerConfig, toBranding, type WorkerConfig } from './config/env';
 import { createPool } from './db/pool';
 import { createAuditCollectHandler } from './jobs/audit-collect.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
+import { createGrowthReportHandler, withGrowthTrigger } from './jobs/growth-report.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
 import { JOB_TYPES } from './jobs/queue';
 import { createWorker, type JobHandler } from './jobs/worker';
@@ -15,11 +16,12 @@ import { createGbpResolver } from './services/gbp-resolver.service';
 import { createLeadSheetService } from './services/lead-sheet.service';
 import { createPageSpeedService } from './services/pagespeed.service';
 import { createPlacesService } from './services/places.service';
+import { createGrowthReportService } from './services/growth/growth-report.service';
 import { createLogger } from './utils/logger';
 
 export function buildWorkerHandlers(config: WorkerConfig): Record<string, JobHandler> {
   return {
-    [JOB_TYPES.auditCollect]: createAuditCollectHandler({
+    [JOB_TYPES.auditCollect]: withGrowthTrigger(createAuditCollectHandler({
       gbpResolver: createGbpResolver(),
       placesService: createPlacesService({ apiKey: config.googlePlacesApiKey }),
       aiVisibilityService: createAiVisibilityService({
@@ -28,10 +30,13 @@ export function buildWorkerHandlers(config: WorkerConfig): Record<string, JobHan
         perplexityApiKey: config.perplexityApiKey,
         maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
-    }),
-    [JOB_TYPES.auditWebsite]: createAuditWebsiteHandler({
+    })),
+    [JOB_TYPES.auditWebsite]: withGrowthTrigger(createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.pagespeedApiKey }),
       aiReadiness: createAiReadinessService({ geminiApiKey: config.geminiApiKey }),
+    })),
+    [JOB_TYPES.growthReport]: createGrowthReportHandler({
+      service: (pool) => createGrowthReportService({ pool, branding: config.branding ?? toBranding() }),
     }),
     [JOB_TYPES.leadSheetSync]: createLeadSheetHandler({
       sheet: createLeadSheetService({ url: config.leadSheetWebhookUrl }),

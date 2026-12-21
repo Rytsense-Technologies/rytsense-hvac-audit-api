@@ -208,6 +208,10 @@ export async function updateAuditEnrichment(db: Queryable, id: string, update: A
   return rowCount === 1;
 }
 
+export async function saveWebsiteProfile(db: Queryable, id: string, profile: object): Promise<void> {
+  await db.query('UPDATE audits SET website_profile = $2::jsonb WHERE id = $1', [id, JSON.stringify(profile)]);
+}
+
 /** Replace the status token hash (idempotent replay issues a fresh status token). */
 export async function rotateStatusTokenHash(db: Queryable, id: string, tokenHash: string): Promise<void> {
   await db.query('UPDATE audits SET status_token_hash = $2, updated_at = now() WHERE id = $1', [id, tokenHash]);

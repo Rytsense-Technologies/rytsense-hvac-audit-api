@@ -236,7 +236,7 @@ describe('FIX 4: AI & Competitor failure handling', () => {
 });
 
 describe('FIX 5: Standalone worker registration', () => {
-  it('registers audit.collect, audit.website, and lead.sheet_sync', () => {
+  it('registers audit.collect, audit.website, report.growth and lead.sheet_sync', () => {
     const handlers = buildWorkerHandlers({
       nodeEnv: 'test',
       databaseUrl: 'postgresql://u:p@localhost:5432/test',
@@ -252,6 +252,6 @@ describe('FIX 5: Standalone worker registration', () => {
       perplexityApiKey: undefined,
     });
 
-    expect(Object.keys(handlers).sort()).toEqual([JOB_TYPES.auditCollect, JOB_TYPES.auditWebsite, JOB_TYPES.leadSheetSync].sort());
+    expect(Object.keys(handlers).sort()).toEqual([JOB_TYPES.auditCollect, JOB_TYPES.auditWebsite, JOB_TYPES.growthReport, JOB_TYPES.leadSheetSync].sort());
   });
 });

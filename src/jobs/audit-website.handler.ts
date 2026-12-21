@@ -20,7 +20,7 @@
 import { withTransaction } from '../db/pool';
 import { loadCatalogue, loadReportRules, scoreAudit, type Catalogue, type CheckInput, type ReportRules } from '../hvac-audit/scoring';
 import { upsertCheckResults, type PersistableCheckResult } from '../repositories/check-results.repository';
-import { findForCollectionById } from '../repositories/audit.repository';
+import { findForCollectionById, saveWebsiteProfile } from '../repositories/audit.repository';
 import { findPreviewByAuditId, markPreviewFailed, markPreviewReady } from '../repositories/report.repository';
 import {
   buildDefaultPlatformVisibility,
@@ -31,6 +31,8 @@ import type { FullPageSpeedReport, PageSpeedResult, PageSpeedService } from '../
 import { buildSnapshot } from '../services/report-snapshot';
 import { measureWebsite, type MeasuredCheck } from '../services/website-audit/checks';
 import { crawlWebsite } from '../services/website-audit/crawler';
+import { isMobileViewport } from '../services/website-audit/analyze';
+import { buildWebsiteProfile, coverageChecks } from '../services/website-audit/profile';
 import { PermanentJobError, type JobHandler } from './worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -107,14 +109,23 @@ export function createAuditWebsiteHandler(deps: AuditWebsiteDeps): JobHandler {
     }
     const measured: Record<string, MeasuredCheck> = { ...measurement.values };
 
+    // Services and service areas with their own page, as a share (the catalogue's own rule).
+    const profile = buildWebsiteProfile(crawled, { collectedAt: now(), gbpPrimaryType: audit.gbp_primary_type ?? null, city: audit.city });
+    if (profile.readable && (measurement.businessCategory === 'hvac' || measurement.businessCategory === 'home_services')) {
+      for (const [id, check] of Object.entries(coverageChecks(profile))) {
+        if (check) measured[id] = check;
+        else delete measured[id];
+      }
+    }
+
     if (crawled.homepageUrl && psi) {
       measured.F21 = { input: psi.performance, finding: `Mobile speed score: ${psi.performance}/100.`, evidence: { source: 'PageSpeed Insights', fetchedAt: psi.fetchedAt } };
       const home = crawled.pages[0];
-      const viewportOk = Boolean(home && /width\s*=\s*device-width/i.test(home.viewport ?? ''));
+      const viewportOk = Boolean(home && isMobileViewport(home.viewport));
       const c12Input = psi.performance >= 75 && viewportOk ? 'Pass' : psi.performance >= 45 && viewportOk ? 'Partial' : 'Fail';
       measured.C12 = {
         input: c12Input,
-        finding: `Mobile speed ${psi.performance}/100 with ${viewportOk ? 'responsive viewport configured' : 'no mobile viewport tag'}.`,
+        finding: `Mobile speed ${psi.performance}/100 with ${viewportOk ? 'responsive viewport configured' : home?.viewport ? 'a viewport setting that does not fit the page to phone screens' : 'no mobile viewport tag'}.`,
         evidence: { source: 'PageSpeed Insights + crawl', mobileSpeed: psi.performance, viewportOk, fetchedAt: psi.fetchedAt },
       };
     }
@@ -173,6 +184,9 @@ export function createAuditWebsiteHandler(deps: AuditWebsiteDeps): JobHandler {
       await upsertCheckResults(client, auditId, audit.catalogue_version, items);
       await markPreviewReady(client, auditId, score, snapshot);
     });
+
+    // Kept for the growth report. The instant report does not depend on it.
+    await saveWebsiteProfile(pool, auditId, profile).catch((err: unknown) => logger.warn('website profile not saved', { auditId, err }));
 
     logger.info('audit.website preview ready', {
       auditId,

@@ -12,7 +12,7 @@
  * stay "Not checked" for a reviewer, never "Fail".
  */
 import type { CheckInput } from '../../hvac-audit/scoring';
-import type { PageSignals } from './analyze';
+import { isMobileViewport, type PageSignals } from './analyze';
 import type { CrawlResult, FetchFailureKind } from './crawler';
 
 export interface MeasuredCheck {
@@ -174,8 +174,8 @@ export function measureWebsite(crawl: CrawlResult, options: MeasureWebsiteOption
   // "Responsive" is approximated by the mobile viewport tag (width=device-width); a tag alone
   // does not prove the layout works on phones, which the finding text says plainly.
   const https = crawl.homepageUrl?.startsWith('https://') ?? false;
-  const viewportOk = /width\s*=\s*device-width/i.test(home.viewport ?? '');
-  const f22Finding = `${https ? 'Secure (HTTPS)' : 'Not secure (no HTTPS)'}; ${viewportOk ? 'has a mobile viewport setting' : 'no mobile viewport setting found'}.`;
+  const viewportOk = isMobileViewport(home.viewport);
+  const f22Finding = `${https ? 'Secure (HTTPS)' : 'Not secure (no HTTPS)'}; ${viewportOk ? 'has a mobile viewport setting' : home.viewport ? 'its viewport setting does not fit the page to phone screens' : 'no mobile viewport setting found'}.`;
   if (https && viewportOk) {
     values.F22 = { input: 'Pass', finding: f22Finding, evidence: { url: crawl.homepageUrl, https, viewport: home.viewport } };
   } else if (!https && !viewportOk) {
@@ -202,16 +202,22 @@ export function measureWebsite(crawl: CrawlResult, options: MeasureWebsiteOption
       evidence: { noindex: noindexPages.map((p) => p.url).slice(0, 5) },
     };
   } else if (crawl.robotsTxt !== null || crawl.sitemapFound !== null) {
-    const hasRobots = Boolean(crawl.robotsTxt?.found);
-    const hasSitemap = crawl.sitemapFound === true;
+    // null = not checked (time budget ran out, or the request was blocked). A signal we did not
+    // check is never reported as missing; if it is the only open question, F23 stays Not Checked.
+    const hasRobots: boolean | null = crawl.robotsTxt === null ? null : Boolean(crawl.robotsTxt.found);
+    const hasSitemap: boolean | null = crawl.sitemapFound;
     const hasCanonical = Boolean(home.canonical);
-    values.F23 = {
-      input: hasRobots && hasSitemap && hasCanonical ? 'Pass' : 'Partial',
-      finding: hasRobots && hasSitemap && hasCanonical
-        ? 'robots.txt, XML sitemap, and canonical tag are in place with no noindex blocks.'
-        : `Indexing signals partially configured (robots.txt: ${hasRobots ? 'found' : 'missing'}, sitemap: ${hasSitemap ? 'found' : 'missing'}, canonical: ${hasCanonical ? 'present' : 'missing'}).`,
-      evidence: { hasRobots, hasSitemap, hasCanonical, noindexCount: 0 },
-    };
+    const signals = [hasRobots, hasSitemap, hasCanonical];
+    const state = (v: boolean | null, yes: string) => (v === null ? 'not checked' : v ? yes : 'missing');
+    if (signals.every((v) => v === true)) {
+      values.F23 = { input: 'Pass', finding: 'robots.txt, XML sitemap, and canonical tag are in place with no noindex blocks.', evidence: { hasRobots, hasSitemap, hasCanonical, noindexCount: 0 } };
+    } else if (signals.some((v) => v === false)) {
+      values.F23 = {
+        input: 'Partial',
+        finding: `Indexing signals partially configured (robots.txt: ${state(hasRobots, 'found')}, sitemap: ${state(hasSitemap, 'found')}, canonical: ${state(hasCanonical, 'present')}).`,
+        evidence: { hasRobots, hasSitemap, hasCanonical, noindexCount: 0 },
+      };
+    }
   }
 
   if (!jsRendered) {
@@ -322,16 +328,25 @@ export function measureWebsite(crawl: CrawlResult, options: MeasureWebsiteOption
 
     // F28: Blog / topical coverage (verified from actual page content, not URL alone).
     if (readable.length >= 2) {
-      const topicPattern = /\b(blog|articles?|guides?|how[- ]to|faq|frequently asked|insights|case stud(?:y|ies)|resources)\b/i;
+      const topicPattern = /\b(blog|articles?|guides?|how[- ]to|faq|frequently asked|insights|case stud(?:y|ies)|resources|tips|questions)\b/i;
+      // Articles, guides and FAQs only, by their heading or their address. A long service page
+      // with several subheadings is not "helpful articles and FAQs" (production review R8).
+      const ARTICLE_URL = /\/(?:blog|news|articles?|resources|guides?|faqs?|tips|learning-center|expert-center|knowledge(?:-base)?)(?:\/|$|-)/i;
       const topicalPages = subpages.filter((p) => {
         const words = p.wordCount ?? Math.round(p.textLength / 6);
-        return words >= 250 && (topicPattern.test(pageHeadingText(p)) || ((p.h2s?.length ?? 0) >= 3 && words >= 400));
+        let path = '';
+        try {
+          path = new URL(p.url).pathname;
+        } catch {
+          /* keep empty */
+        }
+        return words >= 250 && (topicPattern.test(pageHeadingText(p)) || ARTICLE_URL.test(path));
       });
       if (topicalPages.length > 0) {
         values.F28 = {
           input: topicalPages.length >= 2 ? 'Pass' : 'Partial',
           finding: `${topicalPages.length} educational/topical content page${topicalPages.length === 1 ? '' : 's'} verified from crawled content.`,
-          evidence: { pages: topicalPages.slice(0, 5).map((p) => p.url) },
+          evidence: { pages: topicalPages.slice(0, 5).map((p) => p.url), count: topicalPages.length },
         };
       }
     }
@@ -380,7 +395,7 @@ export function measureWebsite(crawl: CrawlResult, options: MeasureWebsiteOption
     const trust = {
       licence: anyText(readable, TRUST_PATTERNS.licence),
       insurance: anyText(readable, TRUST_PATTERNS.insurance),
-      reviews: anyText(readable, TRUST_PATTERNS.reviews),
+      reviews: anyText(readable, TRUST_PATTERNS.reviews) || readable.some((p) => (p.reviewWidgets?.length ?? 0) > 0),
       guarantee: anyText(readable, TRUST_PATTERNS.guarantee),
     };
     const trustFound = Object.entries(trust).filter(([, v]) => v).map(([k]) => k);
@@ -513,7 +528,7 @@ export function technicalFindings(crawl: CrawlResult): TechnicalFinding[] {
       ? `All ${totalLd} structured data block(s) found could be read.`
       : 'No JSON-LD structured data blocks were found to validate.';
   out.push(tf({ id: 'T15', category: 'On-page', name: 'Structured data is valid JSON', status: t15Status, finding: t15Finding, impact: 'Broken or missing structured data is ignored by Google.', fix: invalidLd > 0 ? 'Fix the JSON syntax in the broken blocks.' : 'Add valid JSON-LD structured data.', evidence: totalLd > 0 ? `${totalLd} JSON-LD block(s), ${invalidLd} invalid` : null }));
-  out.push(tf({ id: 'T16', category: 'Mobile and security', name: 'Mobile viewport', status: /width\s*=\s*device-width/i.test(home.viewport ?? '') ? 'Pass' : 'Fail', finding: home.viewport ? `Viewport: ${home.viewport}.` : 'No mobile viewport tag.', impact: 'Without it, phones show a shrunken desktop page.', fix: 'Add <meta name="viewport" content="width=device-width, initial-scale=1">.', evidence: home.viewport }));
+  out.push(tf({ id: 'T16', category: 'Mobile and security', name: 'Mobile viewport', status: isMobileViewport(home.viewport) ? 'Pass' : 'Fail', finding: home.viewport ? `Viewport: ${home.viewport}.` : 'No mobile viewport tag.', impact: 'Without it, phones show a shrunken desktop page.', fix: 'Add <meta name="viewport" content="width=device-width, initial-scale=1">.', evidence: home.viewport }));
   out.push(tf({ id: 'T17', category: 'On-page', name: 'Page language', status: home.lang ? 'Pass' : 'Warning', finding: home.lang ? `Language set to "${home.lang}".` : 'No language set on the page.', impact: 'Helps browsers and screen readers.', fix: 'Add lang="en" to the <html> tag.', evidence: home.lang }));
   const mixed = pages.reduce((n, p) => n + p.mixedContent, 0);
   out.push(tf({ id: 'T18', category: 'Mobile and security', name: 'Mixed content', status: !https ? 'Not tested' : mixed ? 'Warning' : 'Pass', finding: !https ? 'Not applicable without HTTPS.' : mixed ? `${mixed} file(s) load over insecure http://.` : 'No insecure files found.', impact: 'Insecure files can break the padlock or be blocked by browsers.', fix: 'Load every image and script over https://.', evidence: null }));
