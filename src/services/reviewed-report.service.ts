@@ -22,6 +22,7 @@ import { findAiAnswersByAuditId } from '../repositories/ai-answers.repository';
 import { findCheckResultsByAuditId } from '../repositories/check-results.repository';
 import { findPreviewByAuditId, findReviewedByTokenHash, upsertReviewedReport } from '../repositories/report.repository';
 import { findRivalsByAuditId } from '../repositories/rivals.repository';
+import type { AuditStatus } from '../types/audit';
 import { hashReportToken, newToken } from '../utils/crypto';
 import { ConflictError, NotFoundError } from '../utils/errors';
 import { computeOverallScore } from './overall-score';
@@ -198,7 +199,15 @@ export interface ReviewedReportService {
     approve?: boolean;
     review?: unknown;
     tokenUsage?: ClaudeTokenUsage | null;
-  }): Promise<{ auditId: string; reportToken: string; report: ReviewedReportSnapshot }>;
+    /** Issue a new report token, ending the old link. Default: keep the existing token. */
+    rotateToken?: boolean;
+  }): Promise<{
+    auditId: string;
+    /** Set when a token was issued (first generation or rotateToken). Null: the existing link still works. */
+    reportToken: string | null;
+    reportTokenReused?: boolean;
+    report: ReviewedReportSnapshot;
+  }>;
   getByToken(token: string): Promise<{ status: 'ready'; report: ReviewedReportSnapshot }>;
 }
 
@@ -210,6 +219,17 @@ const STRENGTH_ITEMS: [string, string][] = [
   ['F15', 'A page for every service'],
   ['C13', 'Clear emergency message'],
 ];
+
+const approvedReportConflict = (status: string) =>
+  new ConflictError(
+    `This audit is already ${status}: its reviewed report is what the client sees, so it cannot be regenerated.`,
+    'report_already_approved',
+  );
+
+/** Regenerating an approved or sent report would replace the client's copy with a draft. */
+export function assertReportNotApproved(status: AuditStatus): void {
+  if (status === 'approved' || status === 'sent') throw approvedReportConflict(status);
+}
 
 export function createReviewedReportService(deps: { pool: Pool; now?: () => Date }): ReviewedReportService {
   const now = deps.now ?? (() => new Date());
@@ -349,6 +369,7 @@ export function createReviewedReportService(deps: { pool: Pool; now?: () => Date
       if (audit.catalogue_version !== catalogue.version) {
         throw new ConflictError(`Audit uses catalogue ${audit.catalogue_version}, expected ${catalogue.version}.`, 'catalogue_mismatch');
       }
+      assertReportNotApproved(audit.status);
 
       const [storedChecks, rivals, aiRows, dirRes, instantPreview] = await Promise.all([
         findCheckResultsByAuditId(deps.pool, params.auditId),
@@ -475,11 +496,7 @@ export function createReviewedReportService(deps: { pool: Pool; now?: () => Date
       const generatedAt = now();
       const willApprove = Boolean(params.approve && audit.status === 'in_review');
       const approvedAt = willApprove ? generatedAt : null;
-      const auditStatus: ReviewedReportSnapshot['auditStatus'] = willApprove
-        ? 'approved'
-        : audit.status === 'approved' || audit.status === 'sent'
-          ? audit.status
-          : 'in_review';
+      const auditStatus: ReviewedReportSnapshot['auditStatus'] = willApprove ? 'approved' : 'in_review';
 
       const preservedTechnical = Array.isArray(instantPreview?.snapshot?.technical) ? instantPreview.snapshot.technical : [];
       const strengths: string[] = [];
@@ -539,7 +556,7 @@ export function createReviewedReportService(deps: { pool: Pool; now?: () => Date
       const reportStatus: ReviewedReportSnapshot['reportStatus'] =
         aiVisibilityStatus === 'partial' || aiVisibilityStatus === 'failed' || competitorStatus === 'failed'
           ? 'partial'
-          : auditStatus === 'approved' || auditStatus === 'sent'
+          : auditStatus === 'approved'
             ? 'completed'
             : 'in_review';
 
@@ -666,16 +683,17 @@ export function createReviewedReportService(deps: { pool: Pool; now?: () => Date
       };
 
       const reportToken = newToken();
-      await withTransaction(deps.pool, async (client) => {
+      const { tokenIssued } = await withTransaction(deps.pool, async (client) => {
         if (willApprove) {
           await client.query("SELECT set_config('app.actor', $1, true)", [params.actor]);
           const ok = await updateStatus(client, params.auditId, 'in_review', 'approved', { approvedAt: true });
           if (!ok) throw new ConflictError('Audit status changed concurrently; reload and retry.', 'status_changed_concurrently');
         }
 
-        await upsertReviewedReport(client, {
+        const saved = await upsertReviewedReport(client, {
           auditId: params.auditId,
           tokenHash: hashReportToken(reportToken),
+          rotateToken: params.rotateToken === true,
           score,
           aiScore: aiScoreObj?.ai_score ?? null,
           aiDiagnostics: snapshot.aiVisibility as unknown as Record<string, unknown>,
@@ -686,9 +704,14 @@ export function createReviewedReportService(deps: { pool: Pool; now?: () => Date
           approvedAt,
           generatedAt,
         });
+        // Approved by someone else between our read and this write: never replace it.
+        if (!saved.stored) throw approvedReportConflict('approved');
+        return saved;
       });
 
-      return { auditId: params.auditId, reportToken, report: snapshot };
+      return tokenIssued
+        ? { auditId: params.auditId, reportToken, report: snapshot }
+        : { auditId: params.auditId, reportToken: null, reportTokenReused: true, report: snapshot };
     },
 
     async getByToken(token) {

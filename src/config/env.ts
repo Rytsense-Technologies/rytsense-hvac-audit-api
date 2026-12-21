@@ -61,6 +61,14 @@ const dbSchema = z.object({
   LOG_LEVEL: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['debug', 'info', 'warn', 'error', 'silent']).default('info')),
 });
 
+/** Spend controls for AI visibility, read by whichever process runs audit.collect. */
+const aiSpendSchema = {
+  /** Audits per UTC day allowed to make new paid AI visibility calls. 0 stops new calls. */
+  AI_VISIBILITY_DAILY_LIMIT: intFromEnv(200, 0, 100_000),
+  /** Stored AI visibility answers for the same Google place younger than this are reused. */
+  AI_VISIBILITY_REUSE_DAYS: intFromEnv(7, 1, 30),
+};
+
 const webUrl = (name: string) =>
   optionalString.refine((v) => {
     if (v === undefined) return true;
@@ -89,6 +97,8 @@ const appSchema = dbSchema.extend({
   RATE_LIMIT_SUBMIT_MAX: intFromEnv(5, 1, 10000),
   /** Report polling (GET /api/v1/reports/current) has its own per-IP budget per window. */
   RATE_LIMIT_REPORT_MAX: intFromEnv(300, 1, 100000),
+  /** PDF downloads (GET /api/v1/reports/pdf) per IP per window: each render is CPU-heavy. */
+  RATE_LIMIT_PDF_MAX: intFromEnv(10, 1, 10000),
   DUPLICATE_WINDOW_MINUTES: intFromEnv(10, 0, 1440),
   CRM_PROVIDER: optionalString,
   /** Shared Google Apps Script web app that writes website leads to the Google Sheet. Optional. */
@@ -110,7 +120,10 @@ const appSchema = dbSchema.extend({
   ANTHROPIC_MAX_TOKENS: intFromEnv(2500, 256, 8192),
   /** Output-token cap on each AI visibility answer (OpenAI, Gemini, Perplexity) to bound cost per audit. */
   AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
+  ...aiSpendSchema,
   ADMIN_API_KEY: optionalString,
+  /** Cloudflare Turnstile secret. When set, POST /api/v1/audits requires a valid widget token. */
+  TURNSTILE_SECRET_KEY: optionalString,
   ...brandingShape,
 });
 
@@ -123,6 +136,7 @@ const workerSchema = dbSchema.extend({
   GEMINI_API_KEY: optionalString,
   PERPLEXITY_API_KEY: optionalString,
   AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
+  ...aiSpendSchema,
   ...brandingShape,
 });
 
@@ -152,6 +166,12 @@ export interface WorkerConfig extends DbConfig {
   geminiApiKey: string | undefined;
   perplexityApiKey: string | undefined;
   aiVisibilityMaxTokens?: number;
+  aiSpend?: AiSpendConfig;
+}
+
+export interface AiSpendConfig {
+  dailyLimit: number;
+  reuseDays: number;
 }
 
 export interface AppConfig extends DbConfig {
@@ -159,13 +179,16 @@ export interface AppConfig extends DbConfig {
   port: number;
   frontendOrigins: string[];
   trustProxy: number;
-  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number; reportMax?: number };
+  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number; reportMax?: number; pdfMax?: number };
   duplicateWindowMinutes: number;
   crmProvider: string | undefined;
   leadSheetWebhookUrl: string | undefined;
   reportTtlDays: number;
   adminApiKey: string | undefined;
+  /** Unset: no human check on the audit form (behaviour unchanged). */
+  turnstileSecretKey?: string;
   aiVisibilityMaxTokens?: number;
+  aiSpend?: AiSpendConfig;
   anthropic?: {
     apiKey: string | undefined;
     model: string;
@@ -224,6 +247,11 @@ export function loadDbConfig(env: Env = process.env): DbConfig {
   return toDbConfig(parsed.data);
 }
 
+const toAiSpendConfig = (e: { AI_VISIBILITY_DAILY_LIMIT: number; AI_VISIBILITY_REUSE_DAYS: number }): AiSpendConfig => ({
+  dailyLimit: e.AI_VISIBILITY_DAILY_LIMIT,
+  reuseDays: e.AI_VISIBILITY_REUSE_DAYS,
+});
+
 /** Config for background worker: database settings plus optional collector API keys. */
 export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
   const parsed = workerSchema.safeParse(env);
@@ -238,6 +266,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     geminiApiKey: parsed.data.GEMINI_API_KEY,
     perplexityApiKey: parsed.data.PERPLEXITY_API_KEY,
     aiVisibilityMaxTokens: parsed.data.AI_VISIBILITY_MAX_TOKENS,
+    aiSpend: toAiSpendConfig(parsed.data),
   };
 }
 
@@ -300,13 +329,15 @@ export function loadConfig(env: Env = process.env): AppConfig {
     port: e.PORT,
     frontendOrigins: origins,
     trustProxy: e.TRUST_PROXY,
-    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX, reportMax: e.RATE_LIMIT_REPORT_MAX },
+    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX, reportMax: e.RATE_LIMIT_REPORT_MAX, pdfMax: e.RATE_LIMIT_PDF_MAX },
     duplicateWindowMinutes: e.DUPLICATE_WINDOW_MINUTES,
     crmProvider: e.CRM_PROVIDER,
     leadSheetWebhookUrl: e.LEAD_SHEET_WEBHOOK_URL,
     reportTtlDays: e.REPORT_TTL_DAYS,
     adminApiKey: e.ADMIN_API_KEY,
+    ...(e.TURNSTILE_SECRET_KEY ? { turnstileSecretKey: e.TURNSTILE_SECRET_KEY } : {}),
     aiVisibilityMaxTokens: e.AI_VISIBILITY_MAX_TOKENS,
+    aiSpend: toAiSpendConfig(e),
     anthropic: {
       apiKey: e.ANTHROPIC_API_KEY,
       model: e.ANTHROPIC_MODEL ?? 'claude-sonnet-4-20250514',

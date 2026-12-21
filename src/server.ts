@@ -6,7 +6,7 @@
 import { createApp } from './app';
 import { ConfigError, loadConfig, loadDotEnv, toBranding, type AppConfig } from './config/env';
 import { createPool } from './db/pool';
-import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { auditCollectGiveUpHandler, createAuditCollectHandler } from './jobs/audit-collect.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
 import { createGrowthReportHandler, withGrowthTrigger } from './jobs/growth-report.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
@@ -35,6 +35,7 @@ export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, J
         perplexityApiKey: config.integrations.perplexityApiKey,
         maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
+      ...(config.aiSpend ? { aiSpend: config.aiSpend } : {}),
     })),
     [JOB_TYPES.auditWebsite]: withGrowthTrigger(createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.integrations.pagespeedApiKey }),
@@ -63,7 +64,14 @@ function main(): void {
 
   const handlers = buildEmbeddedWorkerHandlers(config);
 
-  const worker = createWorker({ pool, logger, handlers });
+  const worker = createWorker({
+    pool,
+    logger,
+    handlers,
+    giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler },
+    // Instant reports get their own loop, so a long audit.collect run cannot delay them.
+    lanes: [[JOB_TYPES.auditWebsite]],
+  });
 
   const app = createApp({ config, pool, logger });
   let maintenance: Maintenance | undefined;

@@ -113,7 +113,7 @@ describe('job queue', () => {
     const job = (await enqueueJob(pool, { type: T }))!;
     await claimJobs(pool, { workerId: 'crashed', types: [T] });
     await pool.query("UPDATE jobs SET locked_at = now() - interval '1 hour' WHERE id = $1", [job.id]);
-    expect(await releaseStaleJobs(pool, 900)).toBe(1);
+    expect(await releaseStaleJobs(pool, 900)).toMatchObject({ released: 1, givenUp: [] });
     expect(await jobRow(job.id)).toMatchObject({ status: 'queued', locked_by: null, attempts: 1 });
     const [again] = await claimJobs(pool, { workerId: 'w2', types: [T] });
     expect(again).toMatchObject({ id: job.id, attempts: 2, locked_by: 'w2' });

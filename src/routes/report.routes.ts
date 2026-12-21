@@ -14,7 +14,7 @@ import { parseBearerToken } from '../validators/audit.validator';
  */
 export function reportRoutes(
   service: ReportService,
-  limits: { poll: RequestHandler },
+  limits: { poll: RequestHandler; pdf?: RequestHandler },
   reviewedService?: ReviewedReportService,
   pdfService?: PdfReportService,
 ): Router {
@@ -50,7 +50,7 @@ export function reportRoutes(
 
   if (pdfService) {
     const pdfController = createReportPdfController(pdfService);
-    router.get('/reports/pdf', limits.poll, pdfController.download);
+    router.get('/reports/pdf', limits.pdf ?? limits.poll, pdfController.download);
   }
 
   return router;

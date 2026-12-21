@@ -45,7 +45,33 @@ export interface EngineRunStatus {
 export interface AiVisibilityRunResult {
   answers: AiAnswerInput[];
   engineStatuses: EngineRunStatus[];
+  /** Answers taken from `reusableAnswers` instead of a new provider call. */
+  reusedAnswers: number;
+  /** True when `reservePaidCalls` refused, so prompts without a reusable answer were skipped. */
+  paidCallsSkipped: boolean;
 }
+
+/** A stored answer to the exact same prompt text on the same engine, safe to score again. */
+export interface ReusableAiAnswer {
+  engine: AiEngine;
+  promptText: string;
+  modelShown: string | null;
+  answerText: string;
+  sourcesCited: string[];
+  runAt: Date | null;
+}
+
+export interface AiVisibilityRunOptions {
+  /** Recent answers (same audit or same Google place). Matching prompts are not sent again. */
+  reusableAnswers?: readonly ReusableAiAnswer[];
+  /**
+   * Asked once, before the first paid provider call of this run. Returning false skips every
+   * prompt that has no reusable answer (daily budget reached). Omitted: calls are allowed.
+   */
+  reservePaidCalls?: () => Promise<boolean>;
+}
+
+export const BUDGET_SKIPPED_ERROR = 'Skipped: daily AI visibility budget reached';
 
 export interface AiVisibilityServiceOptions {
   openAiApiKey?: string;
@@ -81,8 +107,10 @@ function parseRetryAfterMs(headerVal: string | null): number | undefined {
 }
 
 export interface AiVisibilityService {
-  runVisibilityChecks(ctx: AiRunContext): Promise<AiVisibilityRunResult>;
+  runVisibilityChecks(ctx: AiRunContext, opts?: AiVisibilityRunOptions): Promise<AiVisibilityRunResult>;
 }
+
+const reuseKey = (engine: AiEngine, promptText: string) => `${engine}\u0000${promptText}`;
 
 export function interpolatePrompt(template: string, ctx: AiRunContext): string | null {
   let out = template
@@ -313,13 +341,51 @@ export function createAiVisibilityService(opts: AiVisibilityServiceOptions = {})
   }
 
   return {
-    async runVisibilityChecks(ctx) {
+    async runVisibilityChecks(ctx, runOpts = {}) {
       const answers: AiAnswerInput[] = [];
       const engineStatuses: EngineRunStatus[] = [];
+      const reusable = new Map((runOpts.reusableAnswers ?? []).map((a) => [reuseKey(a.engine, a.promptText), a]));
+      let reusedAnswers = 0;
+      let paidCallsSkipped = false;
+      // One reservation per run, shared by all engines (they run in parallel).
+      let paidCallsAllowed: Promise<boolean> | undefined;
+      const mayCallProviders = () => (paidCallsAllowed ??= runOpts.reservePaidCalls ? runOpts.reservePaidCalls() : Promise.resolve(true));
 
       const runnablePrompts = PROMPTS.scored_prompts
         .map((p) => ({ config: p, text: interpolatePrompt(p.prompt, ctx) }))
         .filter((p): p is { config: ScoredPromptConfig; text: string } => p.text !== null);
+
+      /** One prompt on one engine: a reused answer, a new provider answer, or null when skipped. */
+      async function answerPrompt(engine: AiEngine, p: { config: ScoredPromptConfig; text: string }): Promise<AiAnswerInput | null> {
+        const stored = reusable.get(reuseKey(engine, p.text));
+        if (stored) {
+          reusedAnswers++;
+          const evaluated = evaluateAiAnswer({
+            prompt: p.config,
+            promptText: p.text,
+            engine,
+            modelShown: stored.modelShown ?? '',
+            answerText: stored.answerText,
+            citations: stored.sourcesCited.map((d) => `https://${d}`),
+            ctx,
+          });
+          return { ...evaluated, modelShown: stored.modelShown, runAt: stored.runAt ?? evaluated.runAt };
+        }
+        if (!(await mayCallProviders())) {
+          paidCallsSkipped = true;
+          return null;
+        }
+        const res = await runEnginePrompt(engine, p.text);
+        return evaluateAiAnswer({
+          prompt: p.config,
+          promptText: p.text,
+          engine,
+          modelShown: res.model,
+          answerText: res.text,
+          citations: res.citations,
+          ctx,
+        });
+      }
 
       const engineResults = await Promise.all(
         PROMPTS.engines.map(async (engine): Promise<{ status: EngineRunStatus; answers: AiAnswerInput[] }> => {
@@ -332,26 +398,15 @@ export function createAiVisibilityService(opts: AiVisibilityServiceOptions = {})
 
           const engineAnswers: AiAnswerInput[] = [];
           let lastError: string | undefined;
+          let skipped = false;
           const batchSize = 3;
           for (let i = 0; i < runnablePrompts.length; i += batchSize) {
             const batch = runnablePrompts.slice(i, i + batchSize);
-            const settled = await Promise.allSettled(
-              batch.map(async (p) => {
-                const res = await runEnginePrompt(engine, p.text);
-                return evaluateAiAnswer({
-                  prompt: p.config,
-                  promptText: p.text,
-                  engine,
-                  modelShown: res.model,
-                  answerText: res.text,
-                  citations: res.citations,
-                  ctx,
-                });
-              }),
-            );
+            const settled = await Promise.allSettled(batch.map((p) => answerPrompt(engine, p)));
             for (const item of settled) {
               if (item.status === 'fulfilled') {
-                engineAnswers.push(item.value);
+                if (item.value) engineAnswers.push(item.value);
+                else skipped = true;
               } else {
                 lastError = item.reason instanceof Error ? item.reason.message : 'Provider request failed';
               }
@@ -359,13 +414,14 @@ export function createAiVisibilityService(opts: AiVisibilityServiceOptions = {})
           }
 
           const collected = engineAnswers.length;
+          const error = lastError ?? (skipped ? BUDGET_SKIPPED_ERROR : undefined);
           return {
             status: {
               engine,
               status: collected > 0 ? 'checked' : 'error',
               promptsAttempted: runnablePrompts.length,
               answersCollected: collected,
-              ...(lastError && collected === 0 ? { error: lastError } : {}),
+              ...(error && collected === 0 ? { error } : {}),
             },
             answers: engineAnswers,
           };
@@ -377,7 +433,7 @@ export function createAiVisibilityService(opts: AiVisibilityServiceOptions = {})
         answers.push(...er.answers);
       }
 
-      return { answers, engineStatuses };
+      return { answers, engineStatuses, reusedAnswers, paidCallsSkipped };
     },
   };
 }

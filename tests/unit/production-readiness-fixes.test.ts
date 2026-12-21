@@ -55,9 +55,10 @@ describe('P0: GBP redirect resolution (share.google -> www.google.com/search & c
 });
 
 describe('P1: Safe re-enrichment for in_review audits', () => {
-  function makeAppWithAuditStatus(status: 'new' | 'collecting' | 'in_review' | 'approved' | 'sent', onEnqueue?: () => void) {
+  function makeAppWithAuditStatus(status: 'new' | 'collecting' | 'in_review' | 'approved' | 'sent', onEnqueue?: () => void, opts: { collectJobActive?: boolean } = {}) {
     const pool = {
       query: async (sql: string) => {
+        if (sql.includes('AS active')) return { rows: [{ active: opts.collectJobActive ?? true }], rowCount: 1 };
         if (sql.includes('FROM audits')) {
           return {
             rows: [{ id: AUDIT_ID, lead_id: LEAD_ID, website: 'https://acme.example/', catalogue_version: 'final-2026-12-11', gbp_link: 'https://share.google/abc', status, place_id: null, business_name: null, city: null, zip: null, neighborhood: null }],
@@ -109,6 +110,16 @@ describe('P1: Safe re-enrichment for in_review audits', () => {
       .set('Authorization', 'Bearer admin-secret');
     expect(collectingRes.status).toBe(409);
     expect(enqueuedDuringActive).toBe(false);
+  });
+
+  it('re-enriches a collecting audit once no collect job is queued or running (stuck collection)', async () => {
+    let enqueued = false;
+    const res = await request(makeAppWithAuditStatus('collecting', () => { enqueued = true; }, { collectJobActive: false }))
+      .post(`/api/v1/admin/audits/${AUDIT_ID}/re-enrich`)
+      .set('Authorization', 'Bearer admin-secret');
+    expect(res.status).toBe(202);
+    expect(res.body.data.queued).toBe(true);
+    expect(enqueued).toBe(true);
   });
 
   it('re-enriches in_review audit when payload.force is true, but skips approved audits even with force=true', async () => {

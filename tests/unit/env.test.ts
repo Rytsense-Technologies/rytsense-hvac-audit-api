@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ConfigError, loadConfig, loadDbConfig } from '../../src/config/env';
+import { ConfigError, loadConfig, loadDbConfig, loadWorkerConfig } from '../../src/config/env';
 import { buildPoolConfig } from '../../src/db/pool';
 
 const base = {
@@ -64,6 +64,19 @@ describe('loadConfig', () => {
     expect(problems({ ...prod, ADMIN_API_KEY: 'a'.repeat(32) })).toEqual([]);
     expect(problems(prod)).toEqual([]);
     expect(problems({ ...base, ADMIN_API_KEY: 'short-admin-key' })).toEqual([]);
+  });
+
+  it('caps AI visibility spend by default (200 audits a day, 7-day answer reuse) in the API and the worker', () => {
+    expect(loadConfig(base).aiSpend).toEqual({ dailyLimit: 200, reuseDays: 7 });
+    expect(loadConfig({ ...base, AI_VISIBILITY_DAILY_LIMIT: '0', AI_VISIBILITY_REUSE_DAYS: '14' }).aiSpend).toEqual({ dailyLimit: 0, reuseDays: 14 });
+    expect(loadWorkerConfig({ DATABASE_URL: base.DATABASE_URL, AI_VISIBILITY_DAILY_LIMIT: '50' }).aiSpend).toEqual({ dailyLimit: 50, reuseDays: 7 });
+    expect(problems({ ...base, AI_VISIBILITY_REUSE_DAYS: '0' }).join()).toMatch(/AI_VISIBILITY_REUSE_DAYS/);
+  });
+
+  it('leaves Turnstile off unless TURNSTILE_SECRET_KEY is set', () => {
+    expect(loadConfig(base).turnstileSecretKey).toBeUndefined();
+    expect(loadConfig({ ...base, TURNSTILE_SECRET_KEY: '' }).turnstileSecretKey).toBeUndefined();
+    expect(loadConfig({ ...base, TURNSTILE_SECRET_KEY: 'test-secret' }).turnstileSecretKey).toBe('test-secret');
   });
 
   it('database scripts need only the database settings', () => {

@@ -585,6 +585,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
                     properties: {
                       approve: { type: 'boolean', default: false },
                       actor: { type: 'string', example: 'reviewer@rytsense' },
+                      rotateToken: { type: 'boolean', default: false, description: 'Issue a new `reportToken` and end the old link. By default a regeneration keeps the existing token.' },
                     },
                   },
                 },
@@ -592,7 +593,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
             },
             responses: {
               '200': {
-                description: 'Reviewed report generated with a new `reportToken`.',
+                description: 'Reviewed report generated. `reportToken` is returned on the first generation (or with `rotateToken`); on a regeneration it is null and `reportTokenReused` is true, because the existing link keeps working.',
               },
               '400': {
                 description: 'Invalid audit UUID or malformed JSON body.',
@@ -608,6 +609,10 @@ export function buildOpenApiSpec(): Record<string, unknown> {
               },
               '404': {
                 description: 'Audit not found.',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+              '409': {
+                description: 'The audit is already `approved` or `sent` (`report_already_approved`): its reviewed report is what the client sees and is not regenerated.',
                 content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
               },
               '415': {
@@ -657,7 +662,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
           post: {
             tags: ['Audits'],
             summary: 'Queue safe GBP/AI/rival re-enrichment (Admin)',
-            description: 'Enqueues an explicit `audit.collect` re-enrichment job for a `new`, `collecting`, or `in_review` audit. Refuses `approved` or `sent` audits (`409`). Requires `ADMIN_API_KEY` Bearer authorization.',
+            description: 'Enqueues an explicit `audit.collect` re-enrichment job for an `in_review` audit, or a `collecting` audit whose collect job is no longer queued or running (a stuck collection). Refuses `new` audits and `collecting` audits with an active collect job (`409 collection_in_progress`), and `approved` or `sent` audits (`409`). Requires `ADMIN_API_KEY` Bearer authorization.',
             security: [{ BearerToken: [] }],
             parameters: [
               {

@@ -19,10 +19,13 @@ import { upsertAiAnswers, type AiAnswerInput } from '../repositories/ai-answers.
 import { upsertCheckResults, type PersistableCheckResult } from '../repositories/check-results.repository';
 import { updateLeadEnrichment } from '../repositories/lead.repository';
 import { upsertRivals, type RivalInput } from '../repositories/rivals.repository';
-import type { AiVisibilityService } from '../services/ai-visibility.service';
+import { findReusableAiAnswers, reserveDailyAiVisibilityRun } from '../repositories/ai-visibility-runs.repository';
+import type { AiRunContext, AiVisibilityService } from '../services/ai-visibility.service';
 import type { GbpResolver } from '../services/gbp-resolver.service';
 import type { PlacesService, VerifiedPlaceDetails } from '../services/places.service';
 import type { AuditStatus } from '../types/audit';
+import type { Logger } from '../utils/logger';
+import type { Job } from './queue';
 import { PermanentJobError, type JobHandler } from './worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -33,6 +36,107 @@ export interface AuditCollectDeps {
   gbpResolver: GbpResolver;
   placesService: PlacesService;
   aiVisibilityService?: AiVisibilityService;
+  /** Spend controls for AI visibility. Defaults to DEFAULT_AI_SPEND_LIMITS. */
+  aiSpend?: AiSpendLimits;
+}
+
+export interface AiSpendLimits {
+  /** Audits per UTC day allowed to make paid AI visibility calls (AI_VISIBILITY_DAILY_LIMIT). */
+  dailyLimit: number;
+  /** Stored answers for the same audit or Google place younger than this are reused (AI_VISIBILITY_REUSE_DAYS). */
+  reuseDays: number;
+}
+
+export const DEFAULT_AI_SPEND_LIMITS: AiSpendLimits = { dailyLimit: 200, reuseDays: 7 };
+
+type AiProvider = 'openai' | 'gemini' | 'perplexity';
+type AiRunStatus = 'completed' | 'partial' | 'failed' | 'not_configured' | 'not_collected';
+
+interface AiVisibilityOutcome {
+  answers: AiAnswerInput[];
+  status: AiRunStatus;
+  engines: Array<{
+    provider: AiProvider;
+    status: 'completed' | 'partial' | 'failed' | 'not_configured';
+    promptsAttempted: number;
+    answersCollected: number;
+    error?: string;
+  }>;
+  /** Set when the daily budget stopped new paid calls; shown to the reviewer in diagnostics. */
+  budget?: { status: 'daily_limit_reached'; limit: number; reusedAnswers: number };
+}
+
+const NO_AI_VISIBILITY: AiVisibilityOutcome = { answers: [], status: 'not_collected', engines: [] };
+
+const toProvider = (e: string): AiProvider => (e === 'ChatGPT' ? 'openai' : e === 'Gemini' ? 'gemini' : 'perplexity');
+
+/**
+ * Run AI visibility with its spend controls:
+ *   - answers stored in the last `reuseDays` for this audit or the same Google place are scored
+ *     again instead of asking the engines (so a retry does not repeat calls that succeeded);
+ *   - the first new paid call takes a slot of the daily budget; past the limit, only reused
+ *     answers count and the audit still goes on to manual review, with the reason recorded;
+ *   - answers are stored as soon as the run ends, before the rest of the job can fail.
+ */
+async function collectAiVisibility(
+  pool: Pool,
+  service: AiVisibilityService,
+  limits: AiSpendLimits,
+  params: { auditId: string; placeId: string; ctx: AiRunContext; logger: Logger },
+): Promise<AiVisibilityOutcome> {
+  const { auditId, logger } = params;
+  const reusableAnswers = await findReusableAiAnswers(pool, { auditId, placeId: params.placeId, withinDays: limits.reuseDays });
+  const aiRes = await service.runVisibilityChecks(params.ctx, {
+    reusableAnswers,
+    reservePaidCalls: async () => {
+      const decision = await reserveDailyAiVisibilityRun(pool, auditId, limits.dailyLimit);
+      if (!decision.allowed) logger.warn('AI visibility daily budget reached; skipping new paid calls', { auditId, used: decision.used, limit: decision.limit });
+      return decision.allowed;
+    },
+  });
+
+  if (aiRes.answers.length > 0) {
+    await withTransaction(pool, (client) => upsertAiAnswers(client, auditId, aiRes.answers));
+  }
+  const budget = aiRes.paidCallsSkipped ? { status: 'daily_limit_reached' as const, limit: limits.dailyLimit, reusedAnswers: aiRes.reusedAnswers } : undefined;
+  if (budget && aiRes.answers.length === 0) {
+    return { ...NO_AI_VISIBILITY, budget };
+  }
+
+  const engines: AiVisibilityOutcome['engines'] = aiRes.engineStatuses.map((es) => ({
+    provider: toProvider(es.engine),
+    status:
+      es.status === 'not_configured'
+        ? 'not_configured'
+        : es.status === 'error'
+          ? 'failed'
+          : es.answersCollected < es.promptsAttempted
+            ? 'partial'
+            : 'completed',
+    promptsAttempted: es.promptsAttempted,
+    answersCollected: es.answersCollected,
+    ...(es.error ? { error: es.error } : {}),
+  }));
+
+  const configured = engines.filter((e) => e.status !== 'not_configured');
+  const status: AiRunStatus =
+    configured.length === 0
+      ? 'not_configured'
+      : configured.every((e) => e.status === 'completed')
+        ? 'completed'
+        : configured.some((e) => e.answersCollected > 0)
+          ? 'partial'
+          : 'failed';
+
+  logger.info('ai visibility run finished', {
+    auditId,
+    aiStatus: status,
+    answersCollected: aiRes.answers.length,
+    reusedAnswers: aiRes.reusedAnswers,
+    paidCallsSkipped: aiRes.paidCallsSkipped,
+    engines: engines.map((e) => ({ provider: e.provider, status: e.status, collected: e.answersCollected })),
+  });
+  return { answers: aiRes.answers, status, engines, ...(budget ? { budget } : {}) };
 }
 
 function extractAuditId(job: { audit_id: string | null; payload: Record<string, unknown> }): string | null {
@@ -247,7 +351,7 @@ async function completeEnrichmentTransaction(
 }
 
 export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
-  return async (job, { pool, logger }) => {
+  const collect: JobHandler = async (job, { pool, logger }) => {
     const auditId = extractAuditId(job);
     if (!auditId) {
       logger.warn('audit.collect rejected invalid job payload', { jobId: job.id });
@@ -435,62 +539,22 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       }
     }
 
-    let aiAnswers: AiAnswerInput[] = [];
-    let aiStatus: 'completed' | 'partial' | 'failed' | 'not_configured' | 'not_collected' = 'not_collected';
-    let aiEngines: Array<{
-      provider: 'openai' | 'gemini' | 'perplexity';
-      status: 'completed' | 'partial' | 'failed' | 'not_configured';
-      promptsAttempted: number;
-      answersCollected: number;
-      error?: string;
-    }> = [];
-
-    if (deps.aiVisibilityService && details.businessName && details.city) {
-      const aiRes = await deps.aiVisibilityService.runVisibilityChecks({
-        businessName: details.businessName,
-        city: details.city,
-        zip: details.zip,
-        neighborhood: details.neighborhood,
-        rivalNames: rivals.map((r) => r.name),
-        businessCategory: aiBusinessCategory(details),
-      });
-      aiAnswers = aiRes.answers;
-      const toProvider = (e: string): 'openai' | 'gemini' | 'perplexity' =>
-        e === 'ChatGPT' ? 'openai' : e === 'Gemini' ? 'gemini' : 'perplexity';
-
-      aiEngines = aiRes.engineStatuses.map((es) => ({
-        provider: toProvider(es.engine),
-        status:
-          es.status === 'not_configured'
-            ? 'not_configured'
-            : es.status === 'error'
-              ? 'failed'
-              : es.answersCollected < es.promptsAttempted
-                ? 'partial'
-                : 'completed',
-        promptsAttempted: es.promptsAttempted,
-        answersCollected: es.answersCollected,
-        ...(es.error ? { error: es.error } : {}),
-      }));
-
-      const configured = aiEngines.filter((e) => e.status !== 'not_configured');
-      if (configured.length === 0) {
-        aiStatus = 'not_configured';
-      } else if (configured.every((e) => e.status === 'completed')) {
-        aiStatus = 'completed';
-      } else if (configured.some((e) => e.answersCollected > 0)) {
-        aiStatus = 'partial';
-      } else {
-        aiStatus = 'failed';
-      }
-
-      logger.info('ai visibility run finished', {
-        auditId,
-        aiStatus,
-        answersCollected: aiAnswers.length,
-        engines: aiEngines.map((e) => ({ provider: e.provider, status: e.status, collected: e.answersCollected })),
-      });
-    }
+    const ai = deps.aiVisibilityService && details.businessName && details.city
+      ? await collectAiVisibility(pool, deps.aiVisibilityService, deps.aiSpend ?? DEFAULT_AI_SPEND_LIMITS, {
+          auditId,
+          placeId: details.placeId,
+          ctx: {
+            businessName: details.businessName,
+            city: details.city,
+            zip: details.zip,
+            neighborhood: details.neighborhood,
+            rivalNames: rivals.map((r) => r.name),
+            businessCategory: aiBusinessCategory(details),
+          },
+          logger,
+        })
+      : NO_AI_VISIBILITY;
+    const { answers: aiAnswers, status: aiStatus, engines: aiEngines } = ai;
 
     const checkResults = buildGbpAndAiCheckResults({
       details,
@@ -506,6 +570,7 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       ...(rivalsError ? { rivalsError } : {}),
       aiStatus,
       aiEngines,
+      ...(ai.budget ? { aiBudget: ai.budget } : {}),
     };
 
     await completeEnrichmentTransaction(pool, {
@@ -616,8 +681,67 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
           }),
         ],
       )
-      .catch(() => {
-        /* non-fatal if preview row does not exist or in minimal unit mocks */
+      .catch((err: unknown) => {
+        // Non-fatal: the audit is already in review. Logged so a stale instant report is traceable.
+        logger.warn('could not patch the instant preview with collected data', { auditId, error: err instanceof Error ? err.message : String(err) });
       });
   };
+
+  return async (job, ctx) => {
+    try {
+      await collect(job, ctx);
+    } catch (err) {
+      // Retries left, or the outcome was already decided: let the queue handle it as before.
+      if (err instanceof PermanentJobError || job.attempts < job.max_attempts) throw err;
+      throw await giveUpToManualReview(job, ctx, 'retries_exhausted', err);
+    }
+  };
+}
+
+/**
+ * Called by the worker when releaseStaleJobs gives up an audit.collect job whose worker died
+ * on its last attempt. Without this the audit would stay `collecting` with no job left.
+ */
+export const auditCollectGiveUpHandler: JobHandler = async (job, ctx) => {
+  await giveUpToManualReview(job, ctx, 'worker_stopped', new Error(job.last_error ?? 'Worker stopped responding'));
+};
+
+/**
+ * Last attempt failed: move the audit on to manual review (like the other manual-review
+ * paths) with the reason in collection_diagnostics, instead of leaving it `collecting`.
+ * Returns the error that marks the job permanently failed.
+ */
+async function giveUpToManualReview(
+  job: Job,
+  ctx: { pool: Pool; logger: Logger },
+  reason: 'retries_exhausted' | 'worker_stopped',
+  err: unknown,
+): Promise<unknown> {
+  const auditId = extractAuditId(job);
+  if (!auditId) return err;
+  const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+  const moved = await moveCollectingAuditToReview(ctx.pool, auditId, `worker:audit.collect:manual_review:${reason}`, {
+    collectStatus: reason,
+    collectError: message,
+    collectAttempts: job.attempts,
+  });
+  ctx.logger.warn('audit.collect gave up; audit routed to manual review', { auditId, outcome: moved ? 'manual_review' : 'unchanged', reason, attempts: job.attempts });
+  return new PermanentJobError(`manual_review:${reason}`, message);
+}
+
+/**
+ * `new`/`collecting` -> `in_review`, merging `diagnostics` into collection_diagnostics.
+ * Returns false (and changes nothing) when the audit has already moved on or is gone.
+ */
+export async function moveCollectingAuditToReview(pool: Pool, auditId: string, actor: string, diagnostics: Record<string, unknown>): Promise<boolean> {
+  return withTransaction(pool, async (client) => {
+    await setAuditActor(client, actor);
+    const audit = await findForCollectionById(client, auditId);
+    if (!audit) return false;
+    if (audit.status === 'new' && !(await updateStatus(client, auditId, 'new', 'collecting'))) return false;
+    if (audit.status !== 'new' && audit.status !== 'collecting') return false;
+    if (!(await updateStatus(client, auditId, 'collecting', 'in_review'))) return false;
+    await updateAuditEnrichment(client, auditId, { collectionDiagnostics: { ...(audit.collection_diagnostics ?? {}), ...diagnostics } });
+    return true;
+  });
 }

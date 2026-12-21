@@ -4,11 +4,11 @@
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import type { Pool } from 'pg';
 
-import { JOB_TYPES, enqueueJob } from '../jobs/queue';
+import { JOB_TYPES, enqueueJob, hasActiveJob } from '../jobs/queue';
 import { findForCollectionById } from '../repositories/audit.repository';
 import { listGrowthReports } from '../repositories/growth-report.repository';
 import type { AnthropicReviewClient } from '../services/claude-review.service';
-import type { ReviewedReportService } from '../services/reviewed-report.service';
+import { assertReportNotApproved, type ReviewedReportService } from '../services/reviewed-report.service';
 import { hexDigestsEqual, sha256Hex } from '../utils/crypto';
 import { AppError, ConflictError, NotFoundError, ServiceUnavailableError, ValidationError } from '../utils/errors';
 import { parseAuditId } from '../validators/audit.validator';
@@ -112,9 +112,11 @@ export function adminRoutes(deps: {
       approve?: unknown;
       actor?: unknown;
       force?: unknown;
+      rotateToken?: unknown;
     };
     const approve = body.approve === true;
     const force = body.force === true;
+    const rotateToken = body.rotateToken === true;
     const actor = typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim().slice(0, 100) : 'admin:claude-api';
 
     if (deps.pool && !force) {
@@ -130,6 +132,12 @@ export function adminRoutes(deps: {
         );
       }
     }
+    if (deps.pool) {
+      // Refuse before the paid Claude call, not after it.
+      const audit = await findForCollectionById(deps.pool, id.value);
+      if (!audit) throw new NotFoundError('Audit not found.');
+      assertReportNotApproved(audit.status);
+    }
 
     const exported = await deps.reviewedReports.exportReviewInput(id.value);
     const existingStatuses = new Map(exported.checks.map((c) => [c.id, c.automatedStatus]));
@@ -144,6 +152,7 @@ export function adminRoutes(deps: {
       approve,
       review,
       tokenUsage: usage,
+      rotateToken,
     });
     if (approve) await refreshGrowthReport(id.value);
 
@@ -182,6 +191,7 @@ export function adminRoutes(deps: {
       approve?: unknown;
       actor?: unknown;
       review?: unknown;
+      rotateToken?: unknown;
     };
     const approve = body.approve === true;
     const actor = typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim().slice(0, 100) : 'admin:api';
@@ -190,13 +200,14 @@ export function adminRoutes(deps: {
       auditId: id.value,
       actor,
       approve,
+      rotateToken: body.rotateToken === true,
       ...(body.review !== undefined ? { review: body.review } : {}),
     });
     if (approve) await refreshGrowthReport(id.value);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       success: true,
-      message: 'Reviewed report generated.',
+      message: result.reportToken ? 'Reviewed report generated.' : 'Reviewed report regenerated; the existing report link still works.',
       data: result,
     });
   });
@@ -210,7 +221,10 @@ export function adminRoutes(deps: {
       const audit = await findForCollectionById(dbPool, id.value);
       if (!audit) throw new NotFoundError('Audit not found.');
 
-      if (audit.status === 'new' || audit.status === 'collecting') {
+      // A `collecting` audit whose collect job is gone (failed or given up) can be re-run;
+      // while one is queued or running, a second would only race it.
+      const collectActive = audit.status === 'new' || (audit.status === 'collecting' && (await hasActiveJob(dbPool, { auditId: id.value, type: JOB_TYPES.auditCollect })));
+      if (collectActive) {
         throw new ConflictError(
           `Cannot re-enrich an audit in status ${audit.status}; initial collection is still pending or in progress.`,
           'collection_in_progress',

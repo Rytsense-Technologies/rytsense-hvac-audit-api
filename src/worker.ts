@@ -4,7 +4,7 @@
  */
 import { ConfigError, loadDotEnv, loadWorkerConfig, toBranding, type WorkerConfig } from './config/env';
 import { createPool } from './db/pool';
-import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { auditCollectGiveUpHandler, createAuditCollectHandler } from './jobs/audit-collect.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
 import { createGrowthReportHandler, withGrowthTrigger } from './jobs/growth-report.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
@@ -30,6 +30,7 @@ export function buildWorkerHandlers(config: WorkerConfig): Record<string, JobHan
         perplexityApiKey: config.perplexityApiKey,
         maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
+      ...(config.aiSpend ? { aiSpend: config.aiSpend } : {}),
     })),
     [JOB_TYPES.auditWebsite]: withGrowthTrigger(createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.pagespeedApiKey }),
@@ -48,10 +49,18 @@ function main(): void {
   loadDotEnv();
   const config = loadWorkerConfig();
   const logger = createLogger({ level: config.logLevel, base: { service: 'rytsense-hvac-audit-worker' } });
-  const pool = createPool(config, logger, { applicationName: 'rytsense-hvac-audit-worker', max: 2 });
+  // Two claim loops (main + audit.website lane), each holding at most one connection at a time.
+  const pool = createPool(config, logger, { applicationName: 'rytsense-hvac-audit-worker', max: 3 });
 
   const handlers = buildWorkerHandlers(config);
-  const worker = createWorker({ pool, logger, handlers });
+  const worker = createWorker({
+    pool,
+    logger,
+    handlers,
+    giveUpHandlers: { [JOB_TYPES.auditCollect]: auditCollectGiveUpHandler },
+    // Instant reports get their own loop, so a long audit.collect run cannot delay them.
+    lanes: [[JOB_TYPES.auditWebsite]],
+  });
   worker.start();
 
   let shuttingDown = false;

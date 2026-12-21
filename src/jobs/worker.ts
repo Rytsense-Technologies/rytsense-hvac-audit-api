@@ -31,13 +31,25 @@ export interface WorkerOptions {
   pool: Pool;
   logger: Logger;
   handlers: Record<string, JobHandler>;
+  /**
+   * Run when releaseStaleJobs marks a job of that type failed after its last attempt (its
+   * worker died), so the job's domain state is not left half-done. Errors are logged only.
+   */
+  giveUpHandlers?: Record<string, JobHandler>;
   pollIntervalMs?: number;
+  /**
+   * Job types that get a claim loop of their own (one loop per inner list), so they never
+   * wait behind a long job of another type. Every other type shares the main loop, which
+   * also releases stale jobs. Each loop runs one job at a time; claims stay atomic
+   * (claimJobs uses FOR UPDATE SKIP LOCKED), so loops never take the same job.
+   */
+  lanes?: readonly (readonly string[])[];
   staleAfterSeconds?: number;
   workerId?: string;
 }
 
 export interface Worker {
-  /** Claim and run at most one batch. Returns the number of jobs processed. */
+  /** Claim and run at most one job of any registered type. Returns the number processed. */
   tick(): Promise<number>;
   start(): void;
   stop(): Promise<void>;
@@ -47,8 +59,13 @@ export function createWorker(opts: WorkerOptions): Worker {
   const workerId = opts.workerId ?? `${hostname()}:${process.pid}`;
   const types = Object.keys(opts.handlers);
   const log = opts.logger.child({ workerId });
-  let timer: NodeJS.Timeout | undefined;
-  let running: Promise<unknown> | undefined;
+  const lanes = (opts.lanes ?? []).map((lane) => lane.filter((t) => types.includes(t))).filter((lane) => lane.length > 0);
+  const laneTypes = new Set(lanes.flat());
+  // The main loop (first) handles every type without a lane of its own.
+  const loops: Array<{ types: string[]; releasesStale: boolean; timer?: NodeJS.Timeout; running?: Promise<unknown> }> = [
+    { types: types.filter((t) => !laneTypes.has(t)), releasesStale: true },
+    ...lanes.map((lane) => ({ types: [...lane], releasesStale: false })),
+  ];
   let started = false;
   let stopped = false;
   let stopPromise: Promise<void> | undefined;
@@ -85,14 +102,28 @@ export function createWorker(opts: WorkerOptions): Worker {
     }
   }
 
-  async function tick(): Promise<number> {
-    await releaseStaleJobs(opts.pool, opts.staleAfterSeconds ?? 900);
+  async function releaseStale(): Promise<void> {
+    const { givenUp } = await releaseStaleJobs(opts.pool, opts.staleAfterSeconds ?? 900);
+    for (const job of givenUp) {
+      log.warn('stale job given up after its last attempt', { jobId: job.id, jobType: job.type, attempt: job.attempts });
+      const onGiveUp = opts.giveUpHandlers?.[job.type];
+      if (!onGiveUp) continue;
+      try {
+        await onGiveUp(job, { pool: opts.pool, logger: log.child({ jobId: job.id, jobType: job.type }) });
+      } catch (err) {
+        log.error('give-up handler failed', { jobId: job.id, jobType: job.type, err });
+      }
+    }
+  }
+
+  async function claimAndRun(claimTypes: readonly string[], releasesStale: boolean): Promise<number> {
+    if (releasesStale) await releaseStale();
 
     const claimToken = randomUUID();
 
     const jobs = await claimJobs(opts.pool, {
       workerId: claimToken,
-      types,
+      types: claimTypes,
       limit: 1,
     });
 
@@ -103,14 +134,16 @@ export function createWorker(opts: WorkerOptions): Worker {
     return jobs.length;
   }
 
-  function schedule(delay: number) {
+  const tick = () => claimAndRun(types, true);
+
+  function schedule(loop: (typeof loops)[number], delay: number) {
     if (stopped) return;
-    timer = setTimeout(() => {
-      running = tick()
-        .then((n) => schedule(n > 0 ? 0 : (opts.pollIntervalMs ?? 5000)))
+    loop.timer = setTimeout(() => {
+      loop.running = claimAndRun(loop.types, loop.releasesStale)
+        .then((n) => schedule(loop, n > 0 ? 0 : (opts.pollIntervalMs ?? 5000)))
         .catch((err: unknown) => {
-          log.error('worker tick failed', { err });
-          schedule(opts.pollIntervalMs ?? 5000);
+          log.error('worker tick failed', { err, types: loop.types });
+          schedule(loop, opts.pollIntervalMs ?? 5000);
         });
     }, delay);
   }
@@ -128,8 +161,8 @@ export function createWorker(opts: WorkerOptions): Worker {
         log.warn('worker started with no job handlers registered; it will only release stale locks');
       }
 
-      log.info('worker started', { types });
-      schedule(0);
+      log.info('worker started', { types, loops: loops.map((l) => l.types) });
+      for (const loop of loops) schedule(loop, 0);
     },
 
     stop() {
@@ -138,14 +171,14 @@ export function createWorker(opts: WorkerOptions): Worker {
 
       stopped = true;
 
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
+      for (const loop of loops) {
+        clearTimeout(loop.timer);
+        loop.timer = undefined;
       }
 
       stopPromise = (async () => {
-        // Wait for the current tick and active job to finish.
-        await running;
+        // Wait for each loop's current tick and active job to finish.
+        await Promise.all(loops.map((l) => l.running));
         log.info('worker stopped');
       })();
 

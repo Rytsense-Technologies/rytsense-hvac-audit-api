@@ -91,6 +91,10 @@ notepad .env
 | `DUPLICATE_WINDOW_MINUTES` | no | Identical submissions within this window return the first audit. Default 10 |
 | `LOG_LEVEL` | no | `debug`, `info` (default), `warn`, `error`, `silent` |
 | `AI_VISIBILITY_MAX_TOKENS` | no | Output-token cap per AI visibility answer. Default 1024 |
+| `AI_VISIBILITY_DAILY_LIMIT` | no | Audits per UTC day allowed new paid AI visibility calls (table `ai_visibility_runs`). Past it, AI visibility is skipped and the audit still goes to review with `collection_diagnostics.aiBudget`. Default 200; 0 = no new calls |
+| `AI_VISIBILITY_REUSE_DAYS` | no | Stored AI answers for the same audit or Google place younger than this are reused instead of asked again. Default 7 (1-30) |
+| `RATE_LIMIT_PDF_MAX` | no | PDF downloads per IP per window, separate from report polling. Default 10 |
+| `TURNSTILE_SECRET_KEY` | no | Cloudflare Turnstile secret. Unset = off. When set, `POST /api/v1/audits` needs the widget token in the `CF-Turnstile-Response` header (403 without it, 503 if Cloudflare is unreachable). Turn it on only after the form sends the header; tokens are single-use, so an Idempotency-Key retry needs a fresh one |
 | `CRM_PROVIDER` | **leave empty** | Startup fails if set: no CRM integration exists yet |
 | `GOOGLE_PLACES_API_KEY`, `PAGESPEED_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | no | Milestone 3 placeholders, unused |
 | `RYTSENSE_BOOKING_URL`, `RYTSENSE_WEBSITE_URL`, `RYTSENSE_CONTACT_EMAIL`, `RYTSENSE_CONTACT_PHONE` | no | Growth report call to action and contact details (docs/GROWTH-REPORT.md) |

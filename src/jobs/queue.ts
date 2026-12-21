@@ -129,20 +129,38 @@ export async function failJob(
   return rows[0]?.status ?? null;
 }
 
+export interface StaleJobRelease {
+  /** Jobs touched: requeued or given up. */
+  released: number;
+  /** Jobs marked failed because they had used all their attempts. */
+  givenUp: Job[];
+}
+
 /**
  * Return jobs stuck in `running` longer than `olderThanSeconds` (worker crashed) to the
- * queue, or mark them failed if they have used all attempts. Returns how many were touched.
+ * queue, or mark them failed if they have used all attempts. The given-up jobs are returned
+ * so the worker can finish their domain state (e.g. move a `collecting` audit to review).
  */
-export async function releaseStaleJobs(db: Queryable, olderThanSeconds: number): Promise<number> {
-  const { rowCount } = await db.query(
+export async function releaseStaleJobs(db: Queryable, olderThanSeconds: number): Promise<StaleJobRelease> {
+  const { rows } = await db.query<Job>(
     `UPDATE jobs SET
        last_error = 'Worker stopped responding; lock released',
        locked_by = NULL, locked_at = NULL,
        status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
        completed_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
        run_at = now()
-     WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)`,
+     WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)
+     RETURNING ${JOB_COLUMNS}`,
     [olderThanSeconds],
   );
-  return rowCount ?? 0;
+  return { released: rows.length, givenUp: rows.filter((j) => j.status === 'failed') };
+}
+
+/** True while a job of `type` for this audit is queued or running (any dedupe key). */
+export async function hasActiveJob(db: Queryable, opts: { auditId: string; type: string }): Promise<boolean> {
+  const { rows } = await db.query<{ active: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM jobs WHERE audit_id = $1 AND type = $2 AND status IN ('queued', 'running')) AS active`,
+    [opts.auditId, opts.type],
+  );
+  return rows[0]?.active === true;
 }
