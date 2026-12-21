@@ -8,6 +8,9 @@ export interface RivalInput {
   reviewCount?: number | null;
   rating?: number | null;
   mapPosition?: number | null;
+  website?: string | null;
+  address?: string | null;
+  primaryType?: string | null;
 }
 
 export interface RivalRow {
@@ -18,6 +21,9 @@ export interface RivalRow {
   review_count: number | null;
   rating: string | null;
   map_position: number | null;
+  website: string | null;
+  address: string | null;
+  primary_type: string | null;
 }
 
 /**
@@ -29,15 +35,18 @@ export async function upsertRivals(db: Queryable, auditId: string, rivals: Rival
   let count = 0;
   for (const r of rivals.slice(0, 3)) {
     await db.query(
-      `INSERT INTO rivals (audit_id, rank, name, place_id, review_count, rating, map_position)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO rivals (audit_id, rank, name, place_id, review_count, rating, map_position, website, address, primary_type)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (audit_id, rank) DO UPDATE SET
          name = EXCLUDED.name,
          place_id = EXCLUDED.place_id,
          review_count = EXCLUDED.review_count,
          rating = EXCLUDED.rating,
-         map_position = EXCLUDED.map_position`,
-      [auditId, r.rank, r.name, r.placeId ?? null, r.reviewCount ?? null, r.rating ?? null, r.mapPosition ?? null],
+         map_position = EXCLUDED.map_position,
+         website = EXCLUDED.website,
+         address = EXCLUDED.address,
+         primary_type = EXCLUDED.primary_type`,
+      [auditId, r.rank, r.name, r.placeId ?? null, r.reviewCount ?? null, r.rating ?? null, r.mapPosition ?? null, r.website && r.website.length <= 2048 ? r.website : null, r.address ?? null, r.primaryType ?? null],
     );
     count += 1;
   }
@@ -46,7 +55,7 @@ export async function upsertRivals(db: Queryable, auditId: string, rivals: Rival
 
 export async function findRivalsByAuditId(db: Queryable, auditId: string): Promise<RivalRow[]> {
   const { rows } = await db.query<RivalRow>(
-    'SELECT audit_id, rank, name, place_id, review_count, rating, map_position FROM rivals WHERE audit_id = $1 ORDER BY rank ASC',
+    'SELECT audit_id, rank, name, place_id, review_count, rating, map_position, website, address, primary_type FROM rivals WHERE audit_id = $1 ORDER BY rank ASC',
     [auditId],
   );
   return rows;

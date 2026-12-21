@@ -4,10 +4,11 @@
  * Render Free Web Service: one process, one database pool.
  */
 import { createApp } from './app';
-import { ConfigError, loadConfig, loadDotEnv, type AppConfig } from './config/env';
+import { ConfigError, loadConfig, loadDotEnv, toBranding, type AppConfig } from './config/env';
 import { createPool } from './db/pool';
 import { auditCollectGiveUpHandler, createAuditCollectHandler } from './jobs/audit-collect.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
+import { createGrowthReportHandler, withGrowthTrigger } from './jobs/growth-report.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
 import { createLeadSheetService } from './services/lead-sheet.service';
 import { createPageSpeedService } from './services/pagespeed.service';
@@ -18,11 +19,12 @@ import { createGbpResolver } from './services/gbp-resolver.service';
 import { createPlacesService } from './services/places.service';
 import { createAiReadinessService } from './services/ai-readiness.service';
 import { createAiVisibilityService } from './services/ai-visibility.service';
+import { createGrowthReportService } from './services/growth/growth-report.service';
 import { createLogger } from './utils/logger';
 
 export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, JobHandler> {
   return {
-    [JOB_TYPES.auditCollect]: createAuditCollectHandler({
+    [JOB_TYPES.auditCollect]: withGrowthTrigger(createAuditCollectHandler({
       gbpResolver: createGbpResolver(),
       placesService: createPlacesService({
         apiKey: config.integrations.googlePlacesApiKey,
@@ -34,10 +36,13 @@ export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, J
         maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
       ...(config.aiSpend ? { aiSpend: config.aiSpend } : {}),
-    }),
-    [JOB_TYPES.auditWebsite]: createAuditWebsiteHandler({
+    })),
+    [JOB_TYPES.auditWebsite]: withGrowthTrigger(createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.integrations.pagespeedApiKey }),
       aiReadiness: createAiReadinessService({ geminiApiKey: config.integrations.geminiApiKey }),
+    })),
+    [JOB_TYPES.growthReport]: createGrowthReportHandler({
+      service: (pool) => createGrowthReportService({ pool, branding: config.branding ?? toBranding() }),
     }),
     [JOB_TYPES.leadSheetSync]: createLeadSheetHandler({
       sheet: createLeadSheetService({ url: config.leadSheetWebhookUrl }),

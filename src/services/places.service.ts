@@ -10,7 +10,7 @@ import { z } from 'zod';
 export const PLACES_FIELD_MASK =
   'id,displayName,formattedAddress,addressComponents,rating,userRatingCount,websiteUri,nationalPhoneNumber,primaryType,primaryTypeDisplayName,types,regularOpeningHours,location' as const;
 export const PLACES_SEARCH_FIELD_MASK =
-  'places.id,places.displayName,places.rating,places.userRatingCount,places.websiteUri,places.formattedAddress' as const;
+  'places.id,places.displayName,places.rating,places.userRatingCount,places.websiteUri,places.formattedAddress,places.primaryType,places.primaryTypeDisplayName,places.types,places.location,places.businessStatus' as const;
 export const PLACES_RESOLVE_FIELD_MASK =
   'places.id,places.displayName,places.location,places.formattedAddress' as const;
 const PLACES_BASE_URL = 'https://places.googleapis.com/v1/places';
@@ -49,6 +49,7 @@ const placeDetailsSchema = z.object({
     .optional(),
   types: z.array(z.string()).optional(),
   regularOpeningHours: z.unknown().optional(),
+  businessStatus: z.string().optional(),
   location: z
     .object({
       latitude: z.number(),
@@ -87,6 +88,8 @@ export interface DiscoveredRival {
   reviewCount: number | null;
   websiteUri: string | null;
   formattedAddress: string | null;
+  primaryType?: string | null;
+  /** Position in the Places text-search response. Not a Google Maps ranking: never report it as one. */
   mapPosition: number;
 }
 
@@ -138,6 +141,12 @@ export interface PlacesService {
     excludePlaceId: string;
     location?: { latitude: number; longitude: number } | null;
     categoryQuery?: string;
+    /** The prospect's website: another listing of the same business is not a competitor. */
+    ownWebsite?: string | null;
+    /** The prospect's name on Google: a second listing with the same name is not a competitor. */
+    ownName?: string | null;
+    /** The prospect's address on Google: another listing at the same address is not a competitor. */
+    ownAddress?: string | null;
   }) => Promise<RivalsSearchResult>;
 }
 
@@ -255,6 +264,79 @@ function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number)
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Words that show an HVAC business in a Google category, a business name or a web address.
+ * Google's Places API has no HVAC place type (HVAC companies are usually "General Contractor"),
+ * so the category alone rarely proves it. "Air" or "Tech" on their own prove nothing.
+ */
+const HVAC_PLACE = /hvac|heating|cooling|air[\s_&-]*(?:and[\s_-]*)?condition|furnace|heat[\s_-]?pump|refrigeration|\ba\/c\b|ductless|mini[\s_-]?split/i;
+const HVAC_DOMAIN = /hvac|heating|cooling|aircondition|furnace|heatpump/i;
+/** Beyond this distance a business is not competing for the same local customers. */
+const MAX_RIVAL_DISTANCE_M = 50_000;
+/** Within this distance a business counts as serving the same area, and is preferred. */
+const SAME_AREA_DISTANCE_M = 25_000;
+
+const LEGAL_SUFFIX = /\b(?:llc|l\.l\.c|inc|incorporated|co|company|corp|corporation|ltd)\b\.?/g;
+/** Lower-case letters and digits only, without "LLC", "Inc" and the like. */
+export function businessNameKey(name: string | null | undefined): string {
+  return (name ?? '').toLowerCase().replace(/&/g, ' and ').replace(LEGAL_SUFFIX, ' ').replace(/[^a-z0-9]/g, '');
+}
+
+/** HVAC evidence for a search result: its Google category, its name or its web address. */
+export function hasHvacEvidence(place: { name: string; websiteUri?: string | undefined; primaryType?: string | undefined; primaryTypeDisplayName?: { text?: string | undefined } | undefined; types?: string[] | undefined }): boolean {
+  const type = [place.primaryType, place.primaryTypeDisplayName?.text, ...(place.types ?? [])].filter(Boolean).join(' ');
+  if (HVAC_PLACE.test(type) || HVAC_PLACE.test(place.name)) return true;
+  const domain = siteDomain(place.websiteUri);
+  return Boolean(domain && HVAC_DOMAIN.test(domain.split('.')[0] ?? ''));
+}
+
+/** Registrable-looking host without "www."; null for missing, invalid or shared hosts (Facebook, etc.). */
+export function siteDomain(url: string | null | undefined): string | null {
+  try {
+    const host = new URL(url ?? '').hostname.toLowerCase().replace(/^www\./, '');
+    return /(?:^|\.)(?:facebook|instagram|yelp|google|linktr|business\.site|wixsite|angi)\b/.test(host) ? null : host;
+  } catch {
+    return null;
+  }
+}
+
+type RivalCandidate = { name: string; formattedAddress?: string | undefined; userRatingCount?: number | undefined; businessStatus?: string | undefined; websiteUri?: string | undefined; primaryType?: string | undefined; primaryTypeDisplayName?: { text?: string | undefined } | undefined; types?: string[] | undefined; location?: { latitude: number; longitude: number } | undefined };
+type RivalAudit = { category: string; location: { latitude: number; longitude: number } | null; ownWebsite: string | null; ownName?: string | null; ownAddress?: string | null };
+
+/** "20 S 3rd St Suite 210, Columbus" and "20 S 3rd St Ste 210, Columbus" are the same address. */
+export function addressKey(address: string | null | undefined): string {
+  return (address ?? '').toLowerCase().replace(/\bsuite\b/g, 'ste').replace(/\b(?:usa|united states)\b/g, '').replace(/[^a-z0-9]/g, '');
+}
+/** Below this many Google reviews a listing is a weak comparison (a rating from 2 reviews says little). */
+const ESTABLISHED_REVIEWS = 10;
+
+/**
+ * A real competitor: open, close enough to serve the same customers, not the prospect itself,
+ * and (for HVAC audits) shown to be an HVAC business by its Google category, name or web
+ * address. A result whose relevance cannot be established is left out: no competitor is
+ * better than a construction or software company presented as one.
+ */
+export function isRelevantRival(place: RivalCandidate, audit: RivalAudit): boolean {
+  if (place.businessStatus && place.businessStatus !== 'OPERATIONAL') return false;
+  const own = siteDomain(audit.ownWebsite);
+  if (own && siteDomain(place.websiteUri) === own) return false;
+  const ownName = businessNameKey(audit.ownName);
+  if (ownName && businessNameKey(place.name) === ownName) return false;
+  // Another listing at the prospect's own street address and suite is the same office.
+  const ownAddress = addressKey(audit.ownAddress);
+  if (ownAddress.length >= 8 && addressKey(place.formattedAddress) === ownAddress) return false;
+  if (audit.location && place.location && haversineMeters(audit.location.latitude, audit.location.longitude, place.location.latitude, place.location.longitude) > MAX_RIVAL_DISTANCE_M) return false;
+  if (/hvac/i.test(audit.category) && !hasHvacEvidence(place)) return false;
+  return true;
+}
+
+/** 0 = within the same area (or distance unknown without our own location), 1 = farther or unknown. */
+function areaTier(place: RivalCandidate, audit: RivalAudit): 0 | 1 {
+  if (!audit.location) return 0;
+  if (!place.location) return 1;
+  return haversineMeters(audit.location.latitude, audit.location.longitude, place.location.latitude, place.location.longitude) <= SAME_AREA_DISTANCE_M ? 0 : 1;
 }
 
 export function createPlacesService(opts: PlacesServiceOptions): PlacesService {
@@ -376,6 +458,9 @@ export function createPlacesService(opts: PlacesServiceOptions): PlacesService {
     excludePlaceId: string;
     location?: { latitude: number; longitude: number } | null;
     categoryQuery?: string;
+    ownWebsite?: string | null;
+    ownName?: string | null;
+    ownAddress?: string | null;
   }): Promise<RivalsSearchResult> {
     if (!apiKey) return { status: 'api_key_missing' };
     const city = cleanNonEmpty(params.city);
@@ -383,7 +468,7 @@ export function createPlacesService(opts: PlacesServiceOptions): PlacesService {
 
     const category = cleanNonEmpty(params.categoryQuery) ?? 'HVAC contractor';
     const textQuery = `${category} in ${city}${params.zip ? ` ${params.zip}` : ''}`;
-    const body: Record<string, unknown> = { textQuery, maxResultCount: 10 };
+    const body: Record<string, unknown> = { textQuery, maxResultCount: 20 };
     if (params.location) {
       body.locationBias = {
         circle: {
@@ -435,12 +520,20 @@ export function createPlacesService(opts: PlacesServiceOptions): PlacesService {
       const parsed = searchTextResponseSchema.safeParse(rawJson);
       if (!parsed.success) return { status: 'malformed_response', detail: 'Places search response did not match expected schema' };
 
+      const rivalAudit: RivalAudit = { category, location: params.location ?? null, ownWebsite: params.ownWebsite ?? null, ownName: params.ownName ?? null, ownAddress: params.ownAddress ?? null };
+      const candidates = parsed.data.places
+        .map((p, idx) => ({ p, idx, name: cleanNonEmpty(p.displayName?.text) }))
+        .flatMap((c) => (c.name && PLACE_ID_RE.test(c.p.id) && c.p.id !== params.excludePlaceId ? [{ ...c, name: c.name }] : []))
+        .filter((c) => isRelevantRival({ ...c.p, name: c.name }, rivalAudit))
+        // Businesses in the same service area first, then established ones (10+ reviews);
+        // Google's search order within each group.
+        .map((c) => ({ ...c, tier: areaTier({ ...c.p, name: c.name }, rivalAudit), weak: (c.p.userRatingCount ?? 0) < ESTABLISHED_REVIEWS ? 1 : 0 }))
+        .sort((a, b) => a.tier - b.tier || a.weak - b.weak || a.idx - b.idx);
       const rivals: DiscoveredRival[] = [];
-      parsed.data.places.forEach((p, idx) => {
+      candidates.forEach(({ p, idx, name }) => {
         if (rivals.length >= 3) return;
-        if (!PLACE_ID_RE.test(p.id) || p.id === params.excludePlaceId) return;
-        const name = cleanNonEmpty(p.displayName?.text);
-        if (!name) return;
+        const domain = siteDomain(p.websiteUri);
+        if (domain && rivals.some((r) => siteDomain(r.websiteUri) === domain)) return; // second branch of the same company
         rivals.push({
           rank: (rivals.length + 1) as 1 | 2 | 3,
           placeId: p.id,
@@ -449,6 +542,7 @@ export function createPlacesService(opts: PlacesServiceOptions): PlacesService {
           reviewCount: p.userRatingCount ?? null,
           websiteUri: cleanNonEmpty(p.websiteUri),
           formattedAddress: cleanNonEmpty(p.formattedAddress),
+          primaryType: cleanNonEmpty(p.primaryTypeDisplayName?.text) ?? cleanNonEmpty(p.primaryType),
           mapPosition: idx + 1,
         });
       });

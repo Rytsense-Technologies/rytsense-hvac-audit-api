@@ -83,3 +83,13 @@ See README section 9. Changing checks.json: edit the file, change its `version`,
 - TLS is always verified (`rejectUnauthorized: true`); `sslmode` in the URL is honoured and then handled by an explicit `ssl` setting.
 - Pool size defaults to 5 (`DB_POOL_MAX`), statement timeout 15 s.
 - Backups: Neon keeps point-in-time history (retention depends on plan). Create a branch before risky migrations.
+
+## Migration 0004: growth reports (not yet applied to production)
+
+Additive only. Adds `audits.website_profile`, `rivals.website`, `rivals.address`, `rivals.primary_type` and the table `growth_reports` (one row per generated version: status, scores, check counts, findings, competitors, opportunities, action plan, PDF bytes, PDF status and attempts, last error).
+
+`reports` could not be reused: it holds one row per audit and kind and is overwritten in place, so it keeps no history, no retry state and no file. The PDF is stored in PostgreSQL because the Render disk is temporary.
+
+Order: apply 0004, then deploy the code at once. New code without 0004 cannot store competitors, so Google collection jobs fail and retry until it is applied.
+
+Retention: the report content and PDF are removed when the instant report expires (`REPORT_TTL_DAYS`). Scores and version history stay. Audits with a reviewed report keep everything.

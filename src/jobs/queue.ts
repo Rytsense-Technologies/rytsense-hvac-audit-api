@@ -20,6 +20,8 @@ export const JOB_TYPES = {
   auditWebsite: 'audit.website',
   /** Mirror the lead into the existing Google Sheet via the shared Apps Script. */
   leadSheetSync: 'lead.sheet_sync',
+  /** HVAC Growth Audit Report and its PDF, after the collectors finish. */
+  growthReport: 'report.growth',
 } as const;
 
 export interface Job {

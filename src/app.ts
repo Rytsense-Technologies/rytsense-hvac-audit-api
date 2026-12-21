@@ -8,7 +8,7 @@ import helmet from 'helmet';
 import type { Pool } from 'pg';
 import swaggerUi from 'swagger-ui-express';
 
-import type { AppConfig } from './config/env';
+import { toBranding, type AppConfig } from './config/env';
 import { buildOpenApiSpec } from './config/openapi';
 import { readMigrationFiles, type MigrationFile } from './db/migrator';
 import { loadCatalogue } from './hvac-audit/scoring';
@@ -21,6 +21,7 @@ import { requestLogger } from './middleware/request-logger';
 import { auditRoutes } from './routes/audit.routes';
 import { adminRoutes } from './routes/admin.routes';
 import { reportRoutes } from './routes/report.routes';
+import { createGrowthReportService } from './services/growth/growth-report.service';
 import { createReportService } from './services/report.service';
 import { createPdfReportService, type PdfReportService } from './services/pdf-report.service';
 import { createReviewedReportService, type ReviewedReportService } from './services/reviewed-report.service';
@@ -31,7 +32,7 @@ import { createCrmService, type CrmService } from './services/crm.service';
 import type { Logger } from './utils/logger';
 
 export type AppSettings = Pick<AppConfig, 'nodeEnv' | 'frontendOrigins' | 'trustProxy' | 'rateLimit' | 'duplicateWindowMinutes'> &
-  Partial<Pick<AppConfig, 'reportTtlDays' | 'leadSheetWebhookUrl' | 'adminApiKey' | 'anthropic' | 'turnstileSecretKey'>>;
+  Partial<Pick<AppConfig, 'reportTtlDays' | 'leadSheetWebhookUrl' | 'adminApiKey' | 'anthropic' | 'branding' | 'turnstileSecretKey'>>;
 
 export interface AppDeps {
   config: AppSettings;
@@ -65,9 +66,10 @@ export function createApp(deps: AppDeps): Express {
       reportTtlDays: config.reportTtlDays,
       sheetConfigured: !!config.leadSheetWebhookUrl,
     });
-  const reportService = createReportService({ pool });
+  const growthReports = createGrowthReportService({ pool, branding: config.branding ?? toBranding(), logger });
+  const reportService = createReportService({ pool, growth: growthReports });
   const reviewedReportService = deps.reviewedReportService ?? createReviewedReportService({ pool });
-  const pdfReportService = deps.pdfReportService ?? createPdfReportService({ pool });
+  const pdfReportService = deps.pdfReportService ?? createPdfReportService({ pool, growth: growthReports });
 
   const app = express();
   app.set('trust proxy', config.trustProxy);

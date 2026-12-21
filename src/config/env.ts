@@ -7,6 +7,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+import reportRules from '../hvac-audit/config/report_rules.json';
+
 export type NodeEnv = 'development' | 'test' | 'production';
 export type DatabaseSslMode = 'auto' | 'require' | 'disable';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
@@ -67,6 +69,24 @@ const aiSpendSchema = {
   AI_VISIBILITY_REUSE_DAYS: intFromEnv(7, 1, 30),
 };
 
+const webUrl = (name: string) =>
+  optionalString.refine((v) => {
+    if (v === undefined) return true;
+    try {
+      return new URL(v).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, `${name} must be an https:// URL`);
+
+const brandingShape = {
+  /** Growth report branding. All optional: unset contact details are left out of the report. */
+  RYTSENSE_BOOKING_URL: webUrl('RYTSENSE_BOOKING_URL'),
+  RYTSENSE_WEBSITE_URL: webUrl('RYTSENSE_WEBSITE_URL'),
+  RYTSENSE_CONTACT_EMAIL: optionalString.refine((v) => v === undefined || /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v), 'RYTSENSE_CONTACT_EMAIL must be an email address'),
+  RYTSENSE_CONTACT_PHONE: optionalString.refine((v) => v === undefined || /^\+?[\d\s().-]{7,25}$/.test(v), 'RYTSENSE_CONTACT_PHONE must be a phone number'),
+};
+
 const appSchema = dbSchema.extend({
   PORT: intFromEnv(4311, 1, 65535),
   FRONTEND_ORIGINS: z.string({ error: 'FRONTEND_ORIGINS is required' }).trim().min(1, 'FRONTEND_ORIGINS is required'),
@@ -104,6 +124,7 @@ const appSchema = dbSchema.extend({
   ADMIN_API_KEY: optionalString,
   /** Cloudflare Turnstile secret. When set, POST /api/v1/audits requires a valid widget token. */
   TURNSTILE_SECRET_KEY: optionalString,
+  ...brandingShape,
 });
 
 const workerSchema = dbSchema.extend({
@@ -116,6 +137,7 @@ const workerSchema = dbSchema.extend({
   PERPLEXITY_API_KEY: optionalString,
   AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
   ...aiSpendSchema,
+  ...brandingShape,
 });
 
 export interface DbConfig {
@@ -127,7 +149,16 @@ export interface DbConfig {
   logLevel: LogLevel;
 }
 
+/** Shown in the customer report. Contact details are never invented: unset means not shown. */
+export interface BrandingConfig {
+  bookingUrl: string;
+  websiteUrl: string;
+  contactEmail: string | null;
+  contactPhone: string | null;
+}
+
 export interface WorkerConfig extends DbConfig {
+  branding?: BrandingConfig;
   googlePlacesApiKey: string | undefined;
   pagespeedApiKey: string | undefined;
   leadSheetWebhookUrl: string | undefined;
@@ -144,6 +175,7 @@ export interface AiSpendConfig {
 }
 
 export interface AppConfig extends DbConfig {
+  branding?: BrandingConfig;
   port: number;
   frontendOrigins: string[];
   trustProxy: number;
@@ -195,6 +227,19 @@ function toDbConfig(e: z.infer<typeof dbSchema>): DbConfig {
   };
 }
 
+/** The booking page already used by the audit's calls to action (report_rules.json). */
+const defaultBookingUrl: string = reportRules.ctas.url;
+
+export function toBranding(e: { RYTSENSE_BOOKING_URL?: string | undefined; RYTSENSE_WEBSITE_URL?: string | undefined; RYTSENSE_CONTACT_EMAIL?: string | undefined; RYTSENSE_CONTACT_PHONE?: string | undefined } = {}): BrandingConfig {
+  const bookingUrl = e.RYTSENSE_BOOKING_URL ?? defaultBookingUrl;
+  return {
+    bookingUrl,
+    websiteUrl: e.RYTSENSE_WEBSITE_URL ?? new URL(defaultBookingUrl).origin,
+    contactEmail: e.RYTSENSE_CONTACT_EMAIL ?? null,
+    contactPhone: e.RYTSENSE_CONTACT_PHONE ?? null,
+  };
+}
+
 /** Config for database scripts (migrate, seed): only database settings are required. */
 export function loadDbConfig(env: Env = process.env): DbConfig {
   const parsed = dbSchema.safeParse(env);
@@ -213,6 +258,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
   if (!parsed.success) throw new ConfigError(formatIssues(parsed.error));
   return {
     ...toDbConfig(parsed.data),
+    branding: toBranding(parsed.data),
     googlePlacesApiKey: parsed.data.GOOGLE_PLACES_API_KEY,
     pagespeedApiKey: parsed.data.GOOGLE_PAGESPEED_API_KEY ?? parsed.data.PAGESPEED_API_KEY,
     leadSheetWebhookUrl: parsed.data.LEAD_SHEET_WEBHOOK_URL,
@@ -279,6 +325,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
 
   return {
     ...toDbConfig(e),
+    branding: toBranding(e),
     port: e.PORT,
     frontendOrigins: origins,
     trustProxy: e.TRUST_PROXY,

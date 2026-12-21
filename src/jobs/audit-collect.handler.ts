@@ -145,24 +145,24 @@ function extractAuditId(job: { audit_id: string | null; payload: Record<string, 
   return candidate;
 }
 
-function resolveRivalCategoryQuery(details: VerifiedPlaceDetails, website: string): string {
-  const sample = [
-    details.businessName ?? '',
-    details.primaryType ?? '',
-    ...(details.types ?? []),
-    website,
-  ].join(' ');
-  if (/hvac|heating|air_conditioning|furnace|cooling|plumber/i.test(sample)) {
-    return 'HVAC contractor';
-  }
-  if (/software|artificial intelligence|\bai\b|tech|developer|engineering|digital|cloud|it_service/i.test(sample)) {
-    return 'software development company';
-  }
-  const cleanPrimary = details.primaryType?.replace(/_/g, ' ').trim();
-  if (cleanPrimary && !/^(point of interest|establishment)$/i.test(cleanPrimary)) {
-    return cleanPrimary;
-  }
-  return 'HVAC contractor';
+/** An HVAC category as Google reports it ("air_conditioning_contractor", "HVAC contractor", ...). */
+const HVAC_GOOGLE_TYPE = /hvac|heating|cooling|air[ _-]?condition|furnace/i;
+
+/**
+ * This is an HVAC audit: competitors are always searched as HVAC contractors. The query is never
+ * guessed from the business name, Google category or web address: names such as "Thermo Pros" or
+ * "AirTech Services" led to searches for general contractors or software companies.
+ */
+export const RIVAL_CATEGORY_QUERY = 'HVAC contractor';
+
+/**
+ * Prompt set for the AI visibility check. Only Google's own category can mark a business as a
+ * software company; words in the name such as "Tech" or "Cloud" never do.
+ */
+export function aiBusinessCategory(details: Pick<VerifiedPlaceDetails, 'primaryType' | 'types'>): 'hvac' | 'software_it' {
+  const google = [details.primaryType ?? '', ...(details.types ?? [])].join(' ');
+  if (HVAC_GOOGLE_TYPE.test(google)) return 'hvac';
+  return /software|it_service|computer_support|web_design/i.test(google) ? 'software_it' : 'hvac';
 }
 
 async function setAuditActor(client: { query: Pool['query'] }, actor: string): Promise<void> {
@@ -186,7 +186,8 @@ async function claimCollectingStatus(pool: Pool, auditId: string): Promise<'proc
   });
 }
 
-function buildGbpAndAiCheckResults(params: {
+/** Exported for unit tests. */
+export function buildGbpAndAiCheckResults(params: {
   details: VerifiedPlaceDetails;
   rivals: RivalInput[];
   aiAnswers: AiAnswerInput[];
@@ -227,20 +228,30 @@ function buildGbpAndAiCheckResults(params: {
     const primary = params.details.primaryType ?? types[0] ?? '';
     const joined = [primary, ...types].join(' ');
     const isSoftwareOrPro = /software|technology|it_service|consultant|agency|corporate_office/i.test(joined);
-    const hasHvac = /hvac|heating|air_conditioning|contractor|plumber/i.test(joined);
-    inputs.values.F02 = (hasHvac || (isSoftwareOrPro && Boolean(params.details.primaryType))) && types.length > 1 ? 'Pass' : 'Partial';
-    pushScored('F02', 'api', `Primary type: ${primary || 'unknown'}`, {
+    const related = types.filter((t) => t.replace(/_/g, ' ').toLowerCase() !== primary.replace(/_/g, ' ').toLowerCase() && /contractor|plumber|electrician|repair|heating|cooling|air_condition|hvac/i.test(t));
+    let note = `Main Google category: ${primary || 'unknown'}.`;
+    if (HVAC_GOOGLE_TYPE.test(primary)) {
+      // "Pass = primary 'HVAC contractor' + relevant secondaries." Google's API does not list
+      // every secondary category, so "right primary only" is never claimed: it stays Not checked.
+      if (related.length) inputs.values.F02 = 'Pass';
+      note = `Your main Google category is "${primary}".`;
+    } else if (isSoftwareOrPro && Boolean(params.details.primaryType) && types.length > 1) {
+      // Not an HVAC business (the API also accepts other industries): unchanged behaviour.
+      inputs.values.F02 = 'Pass';
+    }
+    // Otherwise F02 stays Not checked. Google's Places API has no HVAC place type: HVAC companies
+    // come back as "General Contractor", "Plumber" or "Service", whatever category the owner chose
+    // in the Business Profile. The API cannot show the profile's real category, so it is never
+    // marked wrong or partial; a reviewer with access to the profile can record it.
+    pushScored('F02', 'api', note, {
       primaryType: params.details.primaryType ?? null,
       types,
     });
   }
 
-  if (params.details.hasOpeningHours !== undefined) {
-    inputs.values.F04 = params.details.hasOpeningHours ? 'Pass' : 'Partial';
-    pushScored('F04', 'api', params.details.hasOpeningHours ? 'Opening hours present on Google profile.' : 'Opening hours missing on Google profile.', {
-      hasOpeningHours: params.details.hasOpeningHours,
-    });
-  }
+  // F04 needs the profile description, holiday hours and attributes. Google's API returns only
+  // the opening hours, which is not enough to score the check, so it stays Not checked. The
+  // hours themselves are stored on the audit and shown as an unscored observation.
 
   if (params.rivals.length && params.details.reviewCount !== undefined && params.details.reviewCount !== null) {
     pushScored('F08', 'api', `Own reviews (${params.details.reviewCount}) vs ${params.rivals.length} local rivals.`, {
@@ -496,7 +507,10 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
         zip: details.zip,
         excludePlaceId: details.placeId,
         location: details.location ?? null,
-        categoryQuery: resolveRivalCategoryQuery(details, audit.website),
+        categoryQuery: RIVAL_CATEGORY_QUERY,
+        ownName: details.businessName ?? null,
+        ownAddress: details.formattedAddress ?? null,
+        ownWebsite: details.websiteUri ?? audit.website,
       });
       if (rivalRes.status === 'ok') {
         for (const r of rivalRes.rivals) {
@@ -507,6 +521,9 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
             reviewCount: r.reviewCount,
             rating: r.rating,
             mapPosition: r.mapPosition,
+            website: r.websiteUri,
+            address: r.formattedAddress,
+            primaryType: r.primaryType ?? null,
           });
         }
         rivalsStatus = rivals.length > 0 ? 'completed' : 'no_results_found';
@@ -532,7 +549,7 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
             zip: details.zip,
             neighborhood: details.neighborhood,
             rivalNames: rivals.map((r) => r.name),
-            businessCategory: resolveRivalCategoryQuery(details, audit.website).includes('software') ? 'software_it' : 'hvac',
+            businessCategory: aiBusinessCategory(details),
           },
           logger,
         })
@@ -548,6 +565,7 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
 
     const collectionDiagnostics: Record<string, unknown> = {
       placesStatus: 'completed',
+      collectedAt: new Date().toISOString(),
       rivalsStatus,
       ...(rivalsError ? { rivalsError } : {}),
       aiStatus,
