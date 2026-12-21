@@ -6,6 +6,7 @@ import type { Pool } from 'pg';
 
 import { JOB_TYPES, enqueueJob } from '../jobs/queue';
 import { findForCollectionById } from '../repositories/audit.repository';
+import { listGrowthReports } from '../repositories/growth-report.repository';
 import type { AnthropicReviewClient } from '../services/claude-review.service';
 import type { ReviewedReportService } from '../services/reviewed-report.service';
 import { hexDigestsEqual, sha256Hex } from '../utils/crypto';
@@ -41,6 +42,13 @@ export function adminRoutes(deps: {
       return;
     }
     next();
+  };
+
+  /** An approved review can change check results, so the customer's growth report is rebuilt. */
+  const refreshGrowthReport = async (auditId: string): Promise<void> => {
+    if (!deps.pool) return;
+    // The review is already saved: a queue problem must not turn it into an error.
+    await enqueueJob(deps.pool, { type: JOB_TYPES.growthReport, auditId, payload: { auditId, requestedBy: 'review:approved' }, dedupeKey: `${JOB_TYPES.growthReport}:${auditId}:review`, maxAttempts: 4 }).catch(() => null);
   };
 
   router.get('/admin/claude-review/status', requireAdmin, (_req: Request, res: Response) => {
@@ -137,6 +145,7 @@ export function adminRoutes(deps: {
       review,
       tokenUsage: usage,
     });
+    if (approve) await refreshGrowthReport(id.value);
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -183,6 +192,7 @@ export function adminRoutes(deps: {
       approve,
       ...(body.review !== undefined ? { review: body.review } : {}),
     });
+    if (approve) await refreshGrowthReport(id.value);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       success: true,
@@ -223,6 +233,56 @@ export function adminRoutes(deps: {
         success: true,
         message: job ? 'Re-enrichment job queued.' : 'Re-enrichment job is already queued or running.',
         data: { auditId: id.value, jobId: job?.id ?? null, queued: Boolean(job) },
+      });
+    });
+
+    /** Build a new version of the growth report and PDF from the evidence already stored. */
+    router.post('/admin/audits/:id/growth-report', requireAdmin, async (req: Request, res: Response) => {
+      const id = parseAuditId(req.params.id);
+      if (!id.ok) throw new ValidationError(id.errors, 'Invalid audit id.');
+      if (!(await findForCollectionById(dbPool, id.value))) throw new NotFoundError('Audit not found.');
+
+      const job = await enqueueJob(dbPool, {
+        type: JOB_TYPES.growthReport,
+        auditId: id.value,
+        payload: { auditId: id.value, force: true, requestedBy: 'admin:api' },
+        dedupeKey: `${JOB_TYPES.growthReport}:${id.value}:regenerate`,
+        maxAttempts: 4,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(202).json({
+        success: true,
+        message: job ? 'Growth report regeneration queued.' : 'A regeneration is already queued or running.',
+        data: { auditId: id.value, jobId: job?.id ?? null, queued: Boolean(job) },
+      });
+    });
+
+    /** Version history with generation and PDF status. No report content or file bytes. */
+    router.get('/admin/audits/:id/growth-reports', requireAdmin, async (req: Request, res: Response) => {
+      const id = parseAuditId(req.params.id);
+      if (!id.ok) throw new ValidationError(id.errors, 'Invalid audit id.');
+      if (!(await findForCollectionById(dbPool, id.value))) throw new NotFoundError('Audit not found.');
+      const rows = await listGrowthReports(dbPool, id.value);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        message: 'Growth report history.',
+        data: {
+          auditId: id.value,
+          versions: rows.map((r) => ({
+            version: r.version,
+            status: r.status,
+            pdfStatus: r.pdf_status,
+            pdfAttempts: r.pdf_attempts,
+            pdfBytes: r.pdf_bytes,
+            requestedBy: r.requested_by,
+            scores: { overall: r.overall_score, localSearch: r.local_search_score, website: r.website_score },
+            checks: { completed: r.checks_completed, notChecked: r.checks_not_checked, applicable: r.checks_applicable },
+            lastError: r.last_error,
+            generatedAt: r.generated_at?.toISOString() ?? null,
+            createdAt: r.created_at.toISOString(),
+          })),
+        },
       });
     });
   }

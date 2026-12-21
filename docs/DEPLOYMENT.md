@@ -108,3 +108,16 @@ Never run `DROP`, `TRUNCATE` or bulk `DELETE` on production without a backup bra
 ## 7. Website hookup (later, outside Milestone 2)
 
 When the landing page is updated to the reference form (with the consent checkbox), point its submit handler at `POST https://<api-host>/api/v1/audits` (see docs/API.md browser example). The current live page does not send the required fields or consent and would be rejected.
+
+## 7. Releasing the HVAC Growth Audit Report (migration 0004)
+
+Nothing here runs automatically.
+
+1. Neon: create a branch of production as a restore point.
+2. Run `npm run db:migrate:status`, then `npm run db:migrate` with `MIGRATION_DATABASE_URL` set to production. Expect `0004_growth_reports.sql`.
+3. Render > Environment: optionally set `RYTSENSE_BOOKING_URL`, `RYTSENSE_WEBSITE_URL`, `RYTSENSE_CONTACT_EMAIL` and `RYTSENSE_CONTACT_PHONE`. No existing variable changes.
+4. Deploy the API straight after the migration (Manual Deploy > Deploy latest commit), then check `/readyz`.
+5. Deploy the website. The order is safe: the old page ignores the new `growth` field, and the new page works without it.
+6. Submit one labelled test audit, open the report and download the PDF.
+
+Rollback: roll the code back in Render. The migration only adds columns and a table, so it can stay, but the older code reports `/readyz` 503 while it does not know 0004 (`/healthz`, the Render health check, stays 200).
