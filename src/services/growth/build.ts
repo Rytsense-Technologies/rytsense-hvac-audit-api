@@ -122,7 +122,18 @@ export function toPublicGrowth(r: GrowthReport) {
   const { competitors: c, business: b } = r;
   return {
     generatedAt: r.generatedAt,
-    business: { name: b.nameSource === 'submitted' ? hostLabel(b.website) : b.name, website: b.website, city: b.city, serviceAreas: b.serviceAreas },
+    business: {
+      name: b.nameSource === 'submitted' ? hostLabel(b.website) : b.name,
+      website: b.website,
+      city: b.city,
+      serviceAreas: b.serviceAreas,
+      // Google listing details, as printed on page 1 of the PDF.
+      address: b.address,
+      phone: b.phone,
+      services: b.services,
+      rating: b.rating,
+      reviewCount: b.reviewCount,
+    },
     scores: r.scores,
     findings: r.findings.map((f) => ({ category: f.category, title: f.title, status: f.status, finding: f.finding, scored: f.scored, source: f.source.label, verification: f.verification })),
     competitors: {
@@ -131,6 +142,8 @@ export function toPublicGrowth(r: GrowthReport) {
       mapsNote: c.mapsRankings.note,
       position: c.position,
       names: c.competitors.map((x) => x.name),
+      // Top Competitors card on page 1 of the PDF: Google listing details only, no website evidence.
+      list: c.competitors.map(({ name, website, address, rating, reviewCount }) => ({ name, website, address, rating, reviewCount })),
       rows: c.rows.map(({ label, self, competitors, outcome }) => ({ label, self, competitors, outcome })),
       competitorsAhead: c.competitorsAhead,
       prospectAhead: c.prospectAhead,

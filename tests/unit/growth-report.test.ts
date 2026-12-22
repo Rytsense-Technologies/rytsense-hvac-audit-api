@@ -264,6 +264,15 @@ describe('public payload', () => {
     expect(text).not.toMatch(/"(?:checkId|evidence|relatedFindings|theme|id)"/);
     expect(text).not.toMatch(/\b[FC]\d{2}\b/);
   });
+
+  it('sends the Google listing details printed on page 1 of the PDF, and no website evidence of competitors', () => {
+    const r = build();
+    const pub = toPublicGrowth(r);
+    expect(pub.business).toMatchObject({ address: r.business.address, phone: r.business.phone, services: r.business.services, rating: r.business.rating, reviewCount: r.business.reviewCount });
+    expect(pub.competitors.list).toEqual(r.competitors.competitors.map(({ name, website, address, rating, reviewCount }) => ({ name, website, address, rating, reviewCount })));
+    expect(pub.competitors.list.map((x) => x.name)).toEqual(pub.competitors.names);
+    expect(JSON.stringify(pub.competitors.list)).not.toMatch(/"(?:site|onGoogle)"/);
+  });
 });
 
 describe('inputs hash and file name', () => {

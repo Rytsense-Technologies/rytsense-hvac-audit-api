@@ -15,18 +15,21 @@ import PDFDocument from 'pdfkit';
 
 import type { BrandingConfig } from '../../config/env';
 import { findProjectRoot } from '../../db/migrator';
+import { imageKind, NO_ASSETS, type PdfAssets } from './pdf-assets';
 import type { CategoryScore, CompetitorEntity, GrowthFinding, GrowthReport, GrowthStatus } from './types';
 
+// Brand colours of rytsensetech.com (the HVAC report page: --brand, --navy, --bg, --ink).
 const C = {
-  brand: '#002699', // the logo's own blue, so the logo sits flush on it
-  accent: '#1E90E8', // buttons and links
-  accentSoft: '#EAF4FE',
-  accentLine: '#CFE5FB',
-  ink: '#101828',
+  brand: '#2748C9',
+  navy: '#0B2559',
+  accent: '#2748C9', // buttons and links
+  accentSoft: '#EDF1FC',
+  accentLine: '#D3DCF7',
+  ink: '#0D1324',
   body: '#344054',
-  muted: '#667085',
-  line: '#E4E9F2',
-  page: '#F3F6FB',
+  muted: '#5F6B7D',
+  line: '#E1E6F0',
+  page: '#F3F6FF',
   panel: '#F7F9FC',
   white: '#FFFFFF',
   star: '#F5B300',
@@ -39,8 +42,24 @@ const STATUS_STYLE: Record<GrowthStatus, { label: string; fg: string; bg: string
   not_checked: { label: 'Not Checked', fg: '#5B6575', bg: '#E9EDF4' },
 };
 const LEVEL_STYLE = { High: STATUS_STYLE.needs_attention, Medium: STATUS_STYLE.needs_improvement, Low: STATUS_STYLE.not_checked };
-const REGULAR = 'Helvetica';
-const BOLD = 'Helvetica-Bold';
+// Site fonts: Plus Jakarta Sans for headings, DM Sans for text (assets/fonts, SIL Open Font License).
+// Falls back to the standard PDF fonts when the files are missing.
+const FONT_FILES = { head: 'PlusJakartaSans-Bold.ttf', headX: 'PlusJakartaSans-ExtraBold.ttf', body: 'DMSans-Regular.ttf', semi: 'DMSans-SemiBold.ttf' } as const;
+const fontPaths = (() => {
+  let cached: Record<keyof typeof FONT_FILES, string> | null | undefined;
+  return () => {
+    if (cached === undefined) {
+      const dir = path.join(findProjectRoot(), 'assets', 'fonts');
+      const entries = Object.entries(FONT_FILES).map(([k, f]) => [k, path.join(dir, f)] as const);
+      cached = entries.every(([, f]) => existsSync(f)) ? (Object.fromEntries(entries) as Record<keyof typeof FONT_FILES, string>) : null;
+    }
+    return cached;
+  };
+})();
+let REGULAR = 'Helvetica';
+let BOLD = 'Helvetica-Bold';
+let HEAVY = 'Helvetica-Bold';
+let SEMI = 'Helvetica-Bold';
 
 const M = 40;
 const HEADER = 44;
@@ -79,11 +98,12 @@ function safeLink(url: string | null | undefined): string | null {
 
 const displayUrl = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
 
+/** The site's full logo (dark text, for a white header). */
 const logoPath = (() => {
   let cached: string | null | undefined;
   return () => {
     if (cached === undefined) {
-      const file = path.join(findProjectRoot(), 'assets', 'rytsense-logo.png');
+      const file = path.join(findProjectRoot(), 'assets', 'rytsense-logo-full.png');
       cached = existsSync(file) ? file : null;
     }
     return cached;
@@ -107,7 +127,7 @@ interface Row {
   draw: (top: number) => void;
 }
 
-export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig): Promise<Buffer> {
+export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig, assets: PdfAssets = NO_ASSETS): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const name = pdfText(report.business.name, 140) || 'Your HVAC business';
     const doc = new PDFDocument({
@@ -123,6 +143,16 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
     doc.on('data', (c: Buffer) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
+    const fonts = fontPaths();
+    if (fonts) {
+      doc.registerFont('Head', fonts.head);
+      doc.registerFont('HeadX', fonts.headX);
+      doc.registerFont('Body', fonts.body);
+      doc.registerFont('Semi', fonts.semi);
+      [REGULAR, BOLD, HEAVY, SEMI] = ['Body', 'Head', 'HeadX', 'Semi'];
+    } else {
+      [REGULAR, BOLD, HEAVY, SEMI] = ['Helvetica', 'Helvetica-Bold', 'Helvetica-Bold', 'Helvetica-Bold'];
+    }
 
     const W = doc.page.width;
     const H = doc.page.height;
@@ -166,15 +196,31 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
       setFont(o);
       return doc.widthOfString(s);
     };
-    const pillWidth = (label: string, size = 8) => textWidth(label, { font: BOLD, size }) + 14;
+    const pillWidth = (label: string, size = 8) => textWidth(label, { font: SEMI, size }) + 14;
     const pill = (label: string, x: number, top: number, style: { fg: string; bg: string }, size = 8) => {
       const w = pillWidth(label, size);
       doc.roundedRect(x, top, w, size + 8, (size + 8) / 2).fill(style.bg);
-      doc.font(BOLD).fontSize(size).fillColor(style.fg).text(label, x + 7, top + 4.5, { lineBreak: false });
+      doc.font(SEMI).fontSize(size).fillColor(style.fg).text(label, x + 7, top + 3.5, { lineBreak: false });
       return w;
     };
     const card = (x: number, top: number, w: number, h: number, fill = C.white, border = C.line) => {
       doc.roundedRect(x, top, w, h, 10).lineWidth(0.8).fillAndStroke(fill, border);
+    };
+    /** A logo or photo in a rounded tile; false when the image cannot be drawn. */
+    const imageTile = (img: Buffer | null | undefined, x: number, top: number, size: number) => {
+      if (!imageKind(img)) return false;
+      doc.save();
+      try {
+        doc.roundedRect(x, top, size, size, 6).fill(C.white);
+        doc.roundedRect(x, top, size, size, 6).clip();
+        doc.image(img!, x + 2, top + 2, { fit: [size - 4, size - 4], align: 'center', valign: 'center' });
+      } catch {
+        return false;
+      } finally {
+        doc.restore();
+      }
+      doc.roundedRect(x, top, size, size, 6).lineWidth(0.6).strokeColor(C.line).stroke();
+      return true;
     };
     /** Draws a card sized to its rows. Returns its height. */
     const cardRows = (x: number, top: number, w: number, rows: Row[], o: { fill?: string; border?: string; pad?: number } = {}) => {
@@ -193,12 +239,12 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
       doc.polygon([cx, cy - r], [cx + k, cy - k], [cx + r, cy], [cx + k, cy + k], [cx, cy + r], [cx - k, cy + k], [cx - r, cy], [cx - k, cy - k]).fill(color);
     };
     /** Blue "Get In Touch" style button linking to the booking page. Returns its width. */
-    const buttonWidth = (label: string, size = 8.5) => textWidth(label, { font: BOLD, size }) + 36;
+    const buttonWidth = (label: string, size = 8.5) => textWidth(label, { font: SEMI, size }) + 36;
     const button = (label: string, x: number, top: number, size = 8.5, h = 24) => {
       const w = buttonWidth(label, size);
       doc.roundedRect(x, top, w, h, 5).fill(C.accent);
       sparkle(x + 14, top + h / 2, 4.2, C.white);
-      doc.font(BOLD).fontSize(size).fillColor(C.white).text(label, x + 24, top + (h - size) / 2 + 0.5, { lineBreak: false });
+      doc.font(SEMI).fontSize(size).fillColor(C.white).text(label, x + 24, top + (h - size) / 2 - 0.5, { lineBreak: false });
       const url = safeLink(branding.bookingUrl);
       if (url) doc.link(x, top, w, h, url);
       return w;
@@ -265,7 +311,7 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
         put('Not Scored', cx - r + 10, cy - 6, 2 * r - 20, { font: BOLD, size: 9, color: C.muted, align: 'center' });
       } else {
         const size = Math.round(r * 0.62);
-        put(String(s.score), cx - r, cy - size * 0.62, 2 * r, { font: BOLD, size, color: C.ink, align: 'center' });
+        put(String(s.score), cx - r, cy - size * 0.66, 2 * r, { font: HEAVY, size, color: C.navy, align: 'center' });
         put('out of 100', cx - r, cy + size * 0.42, 2 * r, { size: 7, color: C.muted, align: 'center' });
       }
     };
@@ -289,7 +335,7 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
     const comp = report.competitors;
     doc.outline.addItem('Overview');
 
-    put('HVAC Growth Audit Report', M + 2, y, CW - 160, { font: BOLD, size: 18, color: C.ink, oneLine: true });
+    put('HVAC Growth Audit Report', M + 2, y, CW - 160, { font: HEAVY, size: 18, color: C.navy, oneLine: true });
     put(date, M + CW - 160, y + 5, 158, { size: 9, color: C.muted, align: 'right', oneLine: true });
     y += 26;
     put(
@@ -298,180 +344,169 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
     );
     y += 26;
 
-    const SW = 172;
-    const RX = M + SW + GAP;
-    const RW = CW - SW - GAP;
-    const SI = SW - 2 * PAD;
-    const RI = RW - 2 * PAD;
-    const colTop = y;
-
-    // Left column: business card.
-    let ly = colTop;
-    const bizRows: Row[] = [];
-    const bizName = pdfText(name, 140);
-    bizRows.push({ h: measure(bizName, SI, { font: BOLD, size: 12 }) + 5, draw: (t) => put(bizName, M + PAD, t, SI, { font: BOLD, size: 12, color: C.ink }) });
-    const where = b.address ? pdfText(b.address, 180) : b.city ? pdfText(b.city, 60) : null;
-    if (where) bizRows.push({ h: measure(where, SI, { size: 7.5 }) + 6, draw: (t) => put(where, M + PAD, t, SI, { size: 7.5, color: C.muted }) });
-    if (b.phone) {
-      const phone = pdfText(b.phone, 40);
-      bizRows.push({ h: 13, draw: (t) => put(phone, M + PAD, t, SI, { size: 8, color: C.body, oneLine: true }) });
-    }
-    const site = displayUrl(pdfText(b.website, 200));
-    bizRows.push({ h: 16, draw: (t) => put(site, M + PAD, t, SI, { size: 8, color: C.accent, link: b.website, oneLine: true }) });
-    if (b.rating !== null) {
-      const rating = b.rating;
-      bizRows.push({
-        h: 16,
-        draw: (t) => {
-          const lbl = `${rating.toFixed(1)}/5`;
-          put(lbl, M + PAD, t, 40, { font: BOLD, size: 10, color: C.ink, oneLine: true });
-          stars(M + PAD + textWidth(lbl, { font: BOLD, size: 10 }) + 6, t + 1, rating, 9);
-        },
-      });
-      if (b.reviewCount !== null) {
-        const reviews = `${b.reviewCount.toLocaleString('en-US')} Google reviews`;
-        bizRows.push({ h: 12, draw: (t) => put(reviews, M + PAD, t, SI, { size: 8, color: C.muted, oneLine: true }) });
-      }
-    }
-    if (b.services.length) {
-      const services = pdfText(b.services.join(', '), 200);
-      bizRows.push({ h: 10, draw: () => undefined });
-      bizRows.push({ h: 11, draw: (t) => put('Services on website', M + PAD, t, SI, { font: BOLD, size: 7.5, color: C.ink, oneLine: true }) });
-      bizRows.push({ h: measure(services, SI, { size: 7.5 }), draw: (t) => put(services, M + PAD, t, SI, { size: 7.5, color: C.muted }) });
-    }
-    if (b.serviceAreas.length) {
-      const areas = pdfText(b.serviceAreas.slice(0, 8).join(', ') + (b.serviceAreas.length > 8 ? ` and ${b.serviceAreas.length - 8} more` : ''), 200);
-      bizRows.push({ h: 8, draw: () => undefined });
-      bizRows.push({ h: 11, draw: (t) => put('Areas on website', M + PAD, t, SI, { font: BOLD, size: 7.5, color: C.ink, oneLine: true }) });
-      bizRows.push({ h: measure(areas, SI, { size: 7.5 }), draw: (t) => put(areas, M + PAD, t, SI, { size: 7.5, color: C.muted }) });
-    }
-    ly += cardRows(M, ly, SW, bizRows) + GAP;
-    /** Left-column cards are optional: each is drawn only if it fits above the footer. */
-    const sideCard = (rows: Row[]) => {
-      const h = rows.reduce((a, r) => a + r.h, 0) + 2 * PAD;
-      if (ly + h > LIMIT) return false;
-      ly += cardRows(M, ly, SW, rows) + GAP;
-      return true;
-    };
-
-    // Left column: next step.
-    const nextText = 'Talk to us about turning these findings into more calls and bookings.';
-    sideCard([
-      { h: 18, draw: (t) => put('Ready to grow?', M + PAD, t, SI, { font: BOLD, size: 10, color: C.ink, oneLine: true }) },
-      { h: measure(nextText, SI, { size: 8 }) + 10, draw: (t) => put(nextText, M + PAD, t, SI, { size: 8, color: C.body }) },
-      { h: 24, draw: (t) => button('Get In Touch', M + PAD, t, 8.5, 24) },
-    ]);
-
-    // Left column: how to read the report.
+    const inner = CW - 2 * PAD;
     const legend: [GrowthStatus, string][] = [
       ['good', 'Working well today.'],
       ['needs_improvement', 'In place, with room to win more customers.'],
       ['needs_attention', 'Likely costing you calls or visibility.'],
       ['not_checked', 'No reliable evidence, so no judgement and no effect on your score.'],
     ];
-    const legendRows: Row[] = [{ h: 20, draw: (t) => put('How to read this report', M + PAD, t, SI, { font: BOLD, size: 10, color: C.ink, oneLine: true }) }];
-    for (const [status, text] of legend) {
-      const st = STATUS_STYLE[status];
-      legendRows.push({
-        h: 18 + measure(text, SI, { size: 7.5 }) + 6,
-        draw: (t) => {
-          pill(st.label, M + PAD, t, st, 7);
-          put(text, M + PAD, t + 18, SI, { size: 7.5, color: C.body });
-        },
+    /** The four statuses side by side. Returns its height (draws only when `draw`). */
+    const legendStrip = (top: number, draw: boolean) => {
+      const colW = inner / 4;
+      const textH = Math.max(...legend.map(([, t]) => measure(t, colW - 12, { size: 7.5 })));
+      const h = 2 * PAD - 4 + 18 + textH;
+      if (!draw) return h;
+      card(M, top, CW, h, C.panel);
+      legend.forEach(([status, text], i) => {
+        const x = M + PAD + i * colW;
+        pill(STATUS_STYLE[status].label, x, top + PAD - 2, STATUS_STYLE[status], 7);
+        put(text, x, top + PAD + 16, colW - 12, { size: 7.5, color: C.body });
       });
-    }
-    const verifiedNote = 'Verified means Google returned it for your business, or a person confirmed it. Automated observation means our tools saw it on the pages they checked.';
-    legendRows.push({ h: measure(verifiedNote, SI, { size: 7 }), draw: (t) => put(verifiedNote, M + PAD, t, SI, { size: 7, color: C.muted }) });
-    let legendShown = sideCard(legendRows);
+      return h;
+    };
 
-    // Right column: score banner.
-    let ry = colTop;
+    // Row 1: the business, full width.
     {
-      const gr = 34;
-      const textX = RX + PAD + 2 * gr + 18;
-      const btnW = buttonWidth('Get In Touch');
-      const textW = RW - (textX - RX) - PAD - btnW - 10;
-      const lead = `We completed ${overall.completed} of ${overall.applicable} checks that apply to your business. The other ${overall.notChecked} are Not Checked and did not raise or lower your score.${overall.score === null && overall.notScoredReason ? ` ${overall.notScoredReason}` : overall.completed < overall.applicable / 2 ? ' Treat the scores as a first view until more checks are completed.' : ''}`;
-      const leadText = pdfText(lead, 500);
-      const h = Math.max(2 * gr + 2 * PAD, 2 * PAD + 20 + 22 + measure(leadText, textW, { size: 8 }));
-      card(RX, ry, RW, h, C.accentSoft, C.accentLine);
-      gauge(overall, RX + PAD + gr, ry + h / 2, gr);
-      let ty = ry + PAD;
+      const selfLogo = imageKind(assets.selfLogo) ? assets.selfLogo : null;
+      const logoW = selfLogo ? 52 : 0;
+      const ratingW = b.rating !== null ? 132 : 0;
+      const tx = M + PAD + logoW;
+      const tw = inner - logoW - ratingW - (ratingW ? 12 : 0);
+      const bizName = pdfText(name, 140);
+      let nameSize = 14;
+      while (nameSize > 9 && measure(bizName, tw, { font: BOLD, size: nameSize }) > nameSize * 2.7) nameSize -= 1;
+      const nameH = measure(bizName, tw, { font: BOLD, size: nameSize });
+      const where = b.address ? pdfText(b.address, 180) : b.city ? pdfText(b.city, 60) : null;
+      const contact = [b.phone ? pdfText(b.phone, 40) : null].filter(Boolean).join('');
+      const extras: [string, string][] = [
+        ...(b.services.length ? [['Services on website', pdfText(b.services.join(', '), 200)] as [string, string]] : []),
+        ...(b.serviceAreas.length ? [['Areas on website', pdfText(b.serviceAreas.slice(0, 8).join(', ') + (b.serviceAreas.length > 8 ? ` and ${b.serviceAreas.length - 8} more` : ''), 200)] as [string, string]] : []),
+      ];
+      const textH = nameH + 4 + (where ? 12 : 0) + 13 + extras.length * 12;
+      const h = 2 * PAD + Math.max(textH, selfLogo ? 44 : 0, ratingW ? 44 : 0);
+      card(M, y, CW, h);
+      if (selfLogo) imageTile(selfLogo, M + PAD, y + PAD, 42);
+      let ty = y + PAD;
+      ty += put(bizName, tx, ty, tw, { font: BOLD, size: nameSize, color: C.ink }) + 4;
+      if (where) ty += put(where, tx, ty, tw, { size: 8, color: C.muted, oneLine: true }) + 1;
+      const site = displayUrl(pdfText(b.website, 200));
+      let cx = tx;
+      if (contact) {
+        put(contact, cx, ty, 120, { size: 8, color: C.body, oneLine: true });
+        cx += textWidth(contact, { size: 8 }) + 12;
+      }
+      put(site, cx, ty, tw - (cx - tx), { size: 8, color: C.accent, link: b.website, oneLine: true });
+      ty += 13;
+      for (const [label, value] of extras) {
+        const lw = textWidth(`${label}: `, { font: SEMI, size: 7.5 });
+        put(`${label}: `, tx, ty, lw + 1, { font: SEMI, size: 7.5, color: C.ink, oneLine: true });
+        put(value, tx + lw, ty, tw - lw, { size: 7.5, color: C.muted, oneLine: true });
+        ty += 12;
+      }
+      if (b.rating !== null) {
+        const rx = M + CW - PAD - ratingW;
+        const lbl = `${b.rating.toFixed(1)}/5`;
+        put(lbl, rx, y + PAD, ratingW, { font: HEAVY, size: 18, color: C.navy, align: 'right', oneLine: true });
+        stars(M + CW - PAD - 5 * 11.5, y + PAD + 26, b.rating, 10);
+        if (b.reviewCount !== null) put(`${b.reviewCount.toLocaleString('en-US')} Google reviews`, rx, y + PAD + 40, ratingW, { size: 8, color: C.muted, align: 'right', oneLine: true });
+      }
+      y += h + GAP;
+    }
+
+    // Row 2: overall score and breakdown, side by side.
+    {
+      const half = (CW - GAP) / 2;
+      const hi = half - 2 * PAD;
+      const RX2 = M + half + GAP;
+      const gr = 32;
+      const textX = M + PAD + 2 * gr + 14;
+      const textW = half - (textX - M) - PAD;
+      const lead = pdfText(`We completed ${overall.completed} of ${overall.applicable} checks that apply to your business. The other ${overall.notChecked} are Not Checked and did not raise or lower your score.${overall.score === null && overall.notScoredReason ? ` ${overall.notScoredReason}` : overall.completed < overall.applicable / 2 ? ' Treat the scores as a first view until more checks are completed.' : ''}`, 500);
+      const leftH = 2 * PAD + 18 + 22 + measure(lead, textW, { size: 7.5 }) + 10 + 24;
+      const pos = comp.position;
+      const rightH = 2 * PAD + 22 + 54 + 54 + (pos.compared ? 28 : 16);
+      const h = Math.max(leftH, rightH, 2 * gr + 2 * PAD);
+      card(M, y, half, h, C.accentSoft, C.accentLine);
+      gauge(overall, M + PAD + gr, y + PAD + gr + 6, gr);
+      let ty = y + PAD;
       ty += put('Overall Growth Score', textX, ty, textW, { font: BOLD, size: 12, color: C.ink, oneLine: true }) + 4;
       pill(STATUS_STYLE[overall.status].label, textX, ty, STATUS_STYLE[overall.status], 7.5);
       ty += 22;
-      put(leadText, textX, ty, textW, { size: 8, color: C.body });
-      button('Get In Touch', RX + RW - PAD - btnW, ry + PAD, 8.5, 24);
-      ry += h + GAP;
+      ty += put(lead, textX, ty, textW, { size: 7.5, color: C.body }) + 10;
+      button('Get In Touch', textX, ty, 8.5, 24);
+
+      card(RX2, y, half, h);
+      ty = y + PAD;
+      put('Score breakdown', RX2 + PAD, ty, hi, { font: BOLD, size: 11, color: C.ink, oneLine: true });
+      ty += 22;
+      ty += scoreBar('Google & Local Search Score', report.scores.localSearch, RX2 + PAD, ty, hi) + 4;
+      ty += scoreBar('Website Conversion Score', report.scores.website, RX2 + PAD, ty, hi) + 4;
+      put('Competitor positioning', RX2 + PAD, ty, hi * 0.55, { font: BOLD, size: 9.5, color: C.ink, oneLine: true });
+      put(pos.compared ? pos.label : 'Not Checked', RX2 + PAD + hi * 0.55, ty, hi * 0.45, { font: BOLD, size: 9.5, color: C.accent, align: 'right', oneLine: true });
+      if (pos.compared) put(`Ahead in ${pos.ahead}, level in ${pos.level}, behind in ${pos.behind} of ${pos.compared} areas compared`, RX2 + PAD, ty + 15, hi, { size: 7.5, color: C.muted, oneLine: true });
+      y += h + GAP;
     }
 
-    // Right column: score breakdown.
+    // Row 3: top competitors, with the map on the right when Google returned one.
     {
-      const pos = comp.position;
-      const rows: Row[] = [
-        { h: 22, draw: (t) => put('Score breakdown', RX + PAD, t, RI, { font: BOLD, size: 11, color: C.ink, oneLine: true }) },
-        { h: 54, draw: (t) => scoreBar('Google & Local Search Score', report.scores.localSearch, RX + PAD, t, RI) },
-        { h: 54, draw: (t) => scoreBar('Website Conversion Score', report.scores.website, RX + PAD, t, RI) },
-        {
-          h: pos.compared ? 28 : 16,
-          draw: (t) => {
-            put('Competitor positioning', RX + PAD, t, 140, { font: BOLD, size: 10, color: C.ink, oneLine: true });
-            put(pos.compared ? pos.label : 'Not Checked', RX + PAD + 140, t, RI - 140, { font: BOLD, size: 10, color: C.accent, align: 'right', oneLine: true });
-            if (pos.compared) put(`Ahead in ${pos.ahead}, level in ${pos.level}, behind in ${pos.behind} of ${pos.compared} areas compared`, RX + PAD, t + 15, RI, { size: 7.5, color: C.muted, oneLine: true });
-          },
-        },
-      ];
-      ry += cardRows(RX, ry, RW, rows) + GAP;
-    }
-
-    // Right column: top competitors.
-    {
-      const rows: Row[] = [
-        {
-          h: 24,
-          draw: (t) => {
-            put('Top Competitors', RX + PAD, t, RI - 90, { font: BOLD, size: 11, color: C.ink, oneLine: true });
-            touchLink(RX + RW - PAD, t + 2);
-          },
-        },
-      ];
-      if (!comp.competitors.length) {
-        const msg = pdfText(comp.limitation ?? 'We could not compare local competitors in this audit.', 400);
-        rows.push({ h: measure(msg, RI, { size: 8.5 }), draw: (t) => put(msg, RX + PAD, t, RI, { size: 8.5, color: C.body }) });
-      } else {
-        const ROW = 46;
-        const thumb = 34;
-        const tx = RX + PAD + thumb + 10;
-        const tw = RI - thumb - 10;
-        comp.competitors.forEach((c: CompetitorEntity, i) => {
-          rows.push({
-            h: ROW,
-            draw: (t) => {
-              if (i > 0) doc.moveTo(RX + PAD, t - 1).lineTo(RX + RW - PAD, t - 1).lineWidth(0.6).strokeColor(C.line).stroke();
-              const top = t + 5;
-              doc.roundedRect(RX + PAD, top, thumb, thumb, 6).fill(C.accentSoft);
-              const initial = pdfText(c.name, 40).replace(/[^A-Za-z0-9]/g, '').charAt(0).toUpperCase() || '#';
-              put(initial, RX + PAD, top + 10, thumb, { font: BOLD, size: 13, color: C.accent, align: 'center' });
-              put(`#${i + 1} ${pdfText(c.name, 120)}`, tx, top, tw, { font: BOLD, size: 9, color: C.ink, link: c.website, oneLine: true });
-              const addr = c.address ? pdfText(c.address, 200) : c.website ? displayUrl(pdfText(c.website, 200)) : '';
-              if (addr) put(addr, tx, top + 12, tw, { size: 7.5, color: C.muted, oneLine: true });
-              if (c.rating !== null) {
-                const lbl = c.rating.toFixed(1);
-                put(lbl, tx, top + 24, 20, { font: BOLD, size: 8, color: C.ink, oneLine: true });
-                const sw = stars(tx + textWidth(lbl, { font: BOLD, size: 8 }) + 4, top + 24, c.rating, 7.5);
-                if (c.reviewCount !== null) put(`(${c.reviewCount.toLocaleString('en-US')})`, tx + textWidth(lbl, { font: BOLD, size: 8 }) + 8 + sw, top + 24, 60, { size: 7.5, color: C.muted, oneLine: true });
-              } else {
-                put('No Google rating', tx, top + 24, tw, { size: 7.5, color: C.muted, oneLine: true });
-              }
-            },
-          });
-        });
-        const note = 'HVAC businesses Google lists near you. Full comparison on a later page.';
-        rows.push({ h: 12, draw: (t) => put(note, RX + PAD, t + 2, RI, { size: 7, color: C.muted, oneLine: true }) });
+      const hasMap = comp.competitors.length > 0 && imageKind(assets.map) === 'png';
+      const mapW = hasMap ? 236 : 0;
+      const mapH = Math.round((mapW * 400) / 640);
+      const listW = inner - (hasMap ? mapW + 18 : 0);
+      const ROW = 50;
+      const thumb = 38;
+      const msg = comp.competitors.length ? null : pdfText(comp.limitation ?? 'We could not compare local competitors in this audit.', 400);
+      const listH = msg ? measure(msg, inner, { size: 8.5 }) : comp.competitors.length * ROW;
+      const note = hasMap ? 'HVAC businesses Google lists near you. Map: Y is you, numbers match the list.' : 'HVAC businesses Google lists near you. Full comparison on a later page.';
+      const h = 2 * PAD + 26 + Math.max(listH, mapH) + (msg ? 0 : 14);
+      ensure(h);
+      card(M, y, CW, h);
+      put('Top Competitors', M + PAD, y + PAD, inner - 100, { font: BOLD, size: 12, color: C.ink, oneLine: true });
+      touchLink(M + CW - PAD, y + PAD + 2);
+      const top = y + PAD + 26;
+      if (msg) put(msg, M + PAD, top, inner, { size: 8.5, color: C.body });
+      const tx = M + PAD + thumb + 12;
+      const tw = listW - thumb - 12;
+      comp.competitors.forEach((c: CompetitorEntity, i) => {
+        const t = top + i * ROW;
+        if (i > 0) doc.moveTo(M + PAD, t - 4).lineTo(M + PAD + listW, t - 4).lineWidth(0.6).strokeColor(C.line).stroke();
+        if (!imageTile(assets.competitorLogos[i], M + PAD, t, thumb)) {
+          doc.roundedRect(M + PAD, t, thumb, thumb, 6).fill(C.accentSoft);
+          const initial = pdfText(c.name, 40).replace(/[^A-Za-z0-9]/g, '').charAt(0).toUpperCase() || '#';
+          put(initial, M + PAD, t + 12, thumb, { font: BOLD, size: 14, color: C.accent, align: 'center' });
+        }
+        put(`#${i + 1} ${pdfText(c.name, 120)}`, tx, t + 1, tw, { font: BOLD, size: 10, color: C.ink, link: c.website, oneLine: true });
+        const addr = c.address ? pdfText(c.address, 200) : c.website ? displayUrl(pdfText(c.website, 200)) : '';
+        if (addr) put(addr, tx, t + 15, tw, { size: 8, color: C.muted, oneLine: true });
+        if (c.rating !== null) {
+          const lbl = c.rating.toFixed(1);
+          put(lbl, tx, t + 28, 22, { font: SEMI, size: 8.5, color: C.ink, oneLine: true });
+          const lw = textWidth(lbl, { font: SEMI, size: 8.5 });
+          const sw = stars(tx + lw + 5, t + 28.5, c.rating, 8.5);
+          if (c.reviewCount !== null) put(`(${c.reviewCount.toLocaleString('en-US')})`, tx + lw + 10 + sw, t + 28, 60, { size: 8, color: C.muted, oneLine: true });
+        } else {
+          put('No Google rating', tx, t + 28, tw, { size: 8, color: C.muted, oneLine: true });
+        }
+      });
+      if (hasMap) {
+        const mx = M + CW - PAD - mapW;
+        doc.save();
+        doc.roundedRect(mx, top, mapW, mapH, 8).clip();
+        doc.image(assets.map!, mx, top, { width: mapW, height: mapH });
+        doc.restore();
+        doc.roundedRect(mx, top, mapW, mapH, 8).lineWidth(0.6).strokeColor(C.line).stroke();
       }
-      ry += cardRows(RX, ry, RW, rows) + GAP;
+      if (!msg) put(note, M + PAD, top + Math.max(listH, mapH) + 2, inner, { size: 7, color: C.muted, oneLine: true });
+      y += h + GAP;
     }
-    y = Math.max(ly, ry);
+
+    // The status guide, if it fits on page 1; otherwise at the top of the first findings page.
+    let legendShown = false;
+    if (y + legendStrip(y, false) <= LIMIT) {
+      y += legendStrip(y, true) + GAP;
+      legendShown = true;
+    }
 
     // ------------------------------------------------------------ sections
     const section = (title: string, intro: string, score?: { label: string; s: CategoryScore }) => {
@@ -553,18 +588,9 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
     const categorySection = (title: string, intro: string, scoreLabel: string, score: CategoryScore, items: GrowthFinding[]) => {
       section(title, intro, { label: scoreLabel, s: score });
       if (!legendShown) {
-        // The legend did not fit on page 1: show it once here, four across.
+        // The status guide did not fit on page 1: show it once here.
         legendShown = true;
-        const colW = (CW - 2 * PAD) / 4;
-        const textH = Math.max(...legend.map(([, t]) => measure(t, colW - 12, { size: 7.5 })));
-        const h = 2 * PAD - 4 + 18 + textH;
-        card(M, y, CW, h, C.panel);
-        legend.forEach(([status, text], i) => {
-          const x = M + PAD + i * colW;
-          pill(STATUS_STYLE[status].label, x, y + PAD - 2, STATUS_STYLE[status], 7);
-          put(text, x, y + PAD + 16, colW - 12, { size: 7.5, color: C.body });
-        });
-        y += h + GAP;
+        y += legendStrip(y, true) + GAP;
       }
       const done = items.filter((f) => f.status !== 'not_checked').sort((a, z) => order[a.status] - order[z.status] || Number(z.scored) - Number(a.scored) || z.assessed - z.earned - (a.assessed - a.earned));
       if (done.length) {
@@ -755,10 +781,11 @@ export function renderGrowthPdf(report: GrowthReport, branding: BrandingConfig):
     const range = doc.bufferedPageRange();
     for (let i = 0; i < range.count; i += 1) {
       doc.switchToPage(range.start + i);
-      doc.rect(0, 0, W, HEADER).fill(C.brand);
-      if (logo) doc.image(logo, M - 4, 10, { width: 97 });
-      else put('Rytsense', M, 15, 100, { font: BOLD, size: 12, color: C.white });
-      put(name, W / 2, 17, W / 2 - M, { size: 9, color: C.white, align: 'right', oneLine: true });
+      doc.rect(0, 0, W, HEADER).fill(C.white);
+      doc.rect(0, HEADER - 2, W, 2).fill(C.brand);
+      if (logo) doc.image(logo, M, 11, { height: 21 });
+      else put('Rytsense Technologies', M, 14, 200, { font: BOLD, size: 12, color: C.navy });
+      put(name, W / 2, 16, W / 2 - M, { size: 9, color: C.muted, align: 'right', oneLine: true });
       doc.moveTo(M, H - 40).lineTo(W - M, H - 40).lineWidth(0.6).strokeColor(C.line).stroke();
       put(`HVAC Growth Audit Report, ${date}`, M, H - 30, CW / 2, { size: 8, color: C.muted, oneLine: true });
       put(`Page ${i + 1} of ${range.count}`, M + CW / 2, H - 30, CW / 2, { size: 8, color: C.muted, align: 'right', oneLine: true });
