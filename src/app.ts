@@ -21,6 +21,7 @@ import { auditRoutes } from './routes/audit.routes';
 import { adminRoutes } from './routes/admin.routes';
 import { reportRoutes } from './routes/report.routes';
 import { createGrowthReportService } from './services/growth/growth-report.service';
+import { createPdfAssetFetcher } from './services/growth/pdf-assets';
 import { createReportService } from './services/report.service';
 import { createPdfReportService, type PdfReportService } from './services/pdf-report.service';
 import { createReviewedReportService, type ReviewedReportService } from './services/reviewed-report.service';
@@ -31,7 +32,7 @@ import { createCrmService, type CrmService } from './services/crm.service';
 import type { Logger } from './utils/logger';
 
 export type AppSettings = Pick<AppConfig, 'nodeEnv' | 'frontendOrigins' | 'trustProxy' | 'rateLimit' | 'duplicateWindowMinutes'> &
-  Partial<Pick<AppConfig, 'reportTtlDays' | 'leadSheetWebhookUrl' | 'adminApiKey' | 'anthropic' | 'branding'>>;
+  Partial<Pick<AppConfig, 'reportTtlDays' | 'leadSheetWebhookUrl' | 'adminApiKey' | 'anthropic' | 'branding' | 'integrations'>>;
 
 export interface AppDeps {
   config: AppSettings;
@@ -63,7 +64,13 @@ export function createApp(deps: AppDeps): Express {
       reportTtlDays: config.reportTtlDays,
       sheetConfigured: !!config.leadSheetWebhookUrl,
     });
-  const growthReports = createGrowthReportService({ pool, branding: config.branding ?? toBranding(), logger });
+  const growthReports = createGrowthReportService({
+    pool,
+    branding: config.branding ?? toBranding(),
+    logger,
+    // Logos and map are fetched over the network, so never in tests.
+    ...(config.nodeEnv === 'test' ? {} : { pdfAssets: createPdfAssetFetcher({ staticMapsApiKey: config.integrations?.staticMapsApiKey }) }),
+  });
   const reportService = createReportService({ pool, growth: growthReports });
   const reviewedReportService = deps.reviewedReportService ?? createReviewedReportService({ pool });
   const pdfReportService = deps.pdfReportService ?? createPdfReportService({ pool, growth: growthReports });

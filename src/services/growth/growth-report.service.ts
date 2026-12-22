@@ -21,6 +21,7 @@ import { buildWebsiteProfile, type WebsiteProfile } from '../website-audit/profi
 import { buildGrowthReport, inputsHash, toPublicGrowth, type GrowthInputs, type PublicGrowthReport } from './build';
 import type { RivalFacts } from './competitors';
 import type { AppliedCorrection } from './findings';
+import type { PdfAssetFetcher, PdfAssets } from './pdf-assets';
 import { renderGrowthPdf } from './pdf';
 import type { GrowthReport } from './types';
 
@@ -66,7 +67,9 @@ export interface GrowthReportServiceDeps {
   branding: BrandingConfig;
   logger?: Logger;
   profileRival?: RivalProfiler;
-  render?: (report: GrowthReport, branding: BrandingConfig) => Promise<Buffer>;
+  render?: (report: GrowthReport, branding: BrandingConfig, assets?: PdfAssets) => Promise<Buffer>;
+  /** Logos and map for the PDF. Optional: without it the PDF uses letter tiles and no map. */
+  pdfAssets?: PdfAssetFetcher;
   now?: () => Date;
 }
 
@@ -118,7 +121,8 @@ export function createGrowthReportService(deps: GrowthReportServiceDeps): Growth
 
   async function renderAndStore(row: { id: string }, report: GrowthReport): Promise<{ filename: string; buffer: Buffer }> {
     try {
-      const buffer = await render(report, deps.branding);
+      const assets = deps.pdfAssets ? await deps.pdfAssets(report).catch(() => undefined) : undefined;
+      const buffer = await render(report, deps.branding, assets);
       const filename = growthPdfFilename(report.business.name);
       await saveGrowthPdf(pool, row.id, { pdf: buffer, filename, sha256: sha256Bytes(buffer) });
       return { filename, buffer };

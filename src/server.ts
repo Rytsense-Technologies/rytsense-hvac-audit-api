@@ -20,6 +20,7 @@ import { createPlacesService } from './services/places.service';
 import { createAiReadinessService } from './services/ai-readiness.service';
 import { createAiVisibilityService } from './services/ai-visibility.service';
 import { createGrowthReportService } from './services/growth/growth-report.service';
+import { createPdfAssetFetcher } from './services/growth/pdf-assets';
 import { createLogger } from './utils/logger';
 
 export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, JobHandler> {
@@ -40,7 +41,7 @@ export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, J
       aiReadiness: createAiReadinessService({ geminiApiKey: config.integrations.geminiApiKey }),
     })),
     [JOB_TYPES.growthReport]: createGrowthReportHandler({
-      service: (pool) => createGrowthReportService({ pool, branding: config.branding ?? toBranding() }),
+      service: (pool) => createGrowthReportService({ pool, branding: config.branding ?? toBranding(), pdfAssets: createPdfAssetFetcher({ staticMapsApiKey: config.integrations.staticMapsApiKey }) }),
     }),
     [JOB_TYPES.leadSheetSync]: createLeadSheetHandler({
       sheet: createLeadSheetService({ url: config.leadSheetWebhookUrl }),

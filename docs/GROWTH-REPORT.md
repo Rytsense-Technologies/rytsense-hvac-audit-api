@@ -31,6 +31,8 @@ Code: `src/services/growth/` (`findings`, `competitors`, `opportunities`, `build
 | Failure | Result |
 |---|---|
 | No `GOOGLE_PLACES_API_KEY`, listing not found, Google down | Google checks Not Checked, competitors unavailable, report still created |
+| Competitor logo missing or not PNG/JPEG, site blocked or slow | Letter tile instead of the logo |
+| No `GOOGLE_STATIC_MAPS_API_KEY`, or Maps Static API not enabled | No map card; the competitor list and table are unchanged |
 | Website blocked or down | Website checks Not Checked, Google part still reported |
 | Competitor website unreadable | That competitor is compared on Google data only |
 | PageSpeed or AI providers fail | Those checks Not Checked |
@@ -49,3 +51,15 @@ Map and organic rankings (F18 to F20, F26) need a ranking provider such as DataF
 ```powershell
 npx tsx tests/helpers/sample-growth-report.ts .\sample-reports
 ```
+
+## PDF design and images
+
+The PDF uses the rytsensetech.com brand: blue `#2748C9`, navy `#0B2559`, page `#F3F6FF`, Plus Jakarta Sans for
+headings and DM Sans for text (`assets/fonts`, SIL Open Font License), and the site logo (`assets/rytsense-logo-full.png`).
+
+Before the PDF is drawn, `src/services/growth/pdf-assets.ts` fetches, all optional:
+- each business's logo from its own homepage (touch icon, large PNG icon, then share image), through `safeFetch`;
+- a Google static map of the business (Y) and its competitors (1, 2, 3), only when `GOOGLE_STATIC_MAPS_API_KEY` is set.
+  The key is sent only to Google; the PDF holds the image, never the URL or key. Google's map image includes its own
+  attribution. The stored PDF therefore contains the map image: confirm this fits the Google Maps Platform terms
+  before enabling it in production.

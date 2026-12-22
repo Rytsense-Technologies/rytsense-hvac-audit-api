@@ -78,25 +78,85 @@ export function inputs(over: { audit?: Partial<GrowthInputs['audit']> } & Partia
 export const NO_GOOGLE: Partial<GrowthInputs['audit']> = { businessName: null, placeId: null, city: null, address: null, phone: null, googleWebsite: null, rating: null, reviewCount: null, googleCategory: null, hasHours: false, rivalsStatus: null, googleCollectedAt: null };
 
 const WIN: Record<number, string> = { 0x85: '…', 0x91: '‘', 0x92: '’', 0x93: '“', 0x94: '”', 0x95: '•', 0x96: '–', 0x97: '—' };
-/** Text (page by page), link targets and page count of a pdfkit document using standard fonts. */
+/** Glyph code to text, from a font's ToUnicode CMap (bfchar and bfrange entries). */
+function parseToUnicode(cmap: string): Map<number, string> {
+  const map = new Map<number, string>();
+  // pdfkit writes multi-character entries (ligatures) as <0066 0069>, with spaces inside.
+  const uni = (hex: string) => String.fromCodePoint(...(hex.replace(/\s+/g, '').match(/.{4}/g) ?? []).map((h) => Number.parseInt(h, 16)));
+  for (const block of cmap.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
+    for (const m of block[1]!.matchAll(/<([0-9a-f]+)>\s*<([0-9a-f]+)>/gi)) map.set(Number.parseInt(m[1]!, 16), uni(m[2]!));
+  }
+  for (const block of cmap.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+    for (const m of block[1]!.matchAll(/<([0-9a-f]+)>\s*<([0-9a-f]+)>\s*(\[[^\]]*\]|<[0-9a-f]+>)/gi)) {
+      const lo = Number.parseInt(m[1]!, 16);
+      const hi = Number.parseInt(m[2]!, 16);
+      if (m[3]!.startsWith('[')) [...m[3]!.matchAll(/<([0-9a-f\s]+)>/gi)].forEach((d, i) => map.set(lo + i, uni(d[1]!)));
+      else {
+        const base = Number.parseInt(m[3]!.slice(1, -1), 16);
+        for (let c = lo; c <= hi; c += 1) map.set(c, String.fromCodePoint(base + c - lo));
+      }
+    }
+  }
+  return map;
+}
+
+/** Text (page by page), link targets and page count of a pdfkit document (standard or embedded fonts). */
 export function readPdf(pdf: Buffer): { pages: string[]; text: string; links: string[] } {
   const raw = pdf.toString('latin1');
-  const pages: string[] = [];
-  for (const m of raw.matchAll(/stream\r?\n/g)) {
-    const start = m.index + m[0].length;
-    const end = raw.indexOf('endstream', start);
-    let body: string;
-    try {
-      body = inflateSync(pdf.subarray(start, end)).toString('latin1');
-    } catch {
-      continue;
+  const objects = new Map<number, { dict: string; stream: string | null }>();
+  for (const m of raw.matchAll(/(\d+) 0 obj\b([\s\S]*?)endobj/g)) {
+    const body = m[2]!;
+    const at = body.search(/stream\r?\n/);
+    let stream: string | null = null;
+    if (at >= 0) {
+      const head = body.slice(at).match(/^stream\r?\n/)![0];
+      const start = m.index + m[0].indexOf(body) + at + head.length;
+      const end = raw.indexOf('endstream', start);
+      const bytes = pdf.subarray(start, end);
+      try {
+        stream = /FlateDecode/.test(body.slice(0, at)) ? inflateSync(bytes).toString('latin1') : bytes.toString('latin1');
+      } catch {
+        stream = null;
+      }
     }
-    if (!/\bBT\b/.test(body)) continue;
-    const parts = [...body.matchAll(/\[((?:<[0-9a-f]*>|[\s\d.-])*)\]\s*TJ/gi)].map((t) =>
-      [...t[1]!.matchAll(/<([0-9a-f]*)>/gi)].map((h) => [...Buffer.from(h[1]!, 'hex')].map((c) => WIN[c] ?? String.fromCharCode(c)).join('')).join(''),
-    );
-    pages.push(parts.join(' ').replace(/\s+/g, ' '));
+    objects.set(Number(m[1]), { dict: at >= 0 ? body.slice(0, at) : body, stream });
   }
+  const ref = (s: string | undefined) => (s ? Number(s) : NaN);
+  const cmaps = new Map<number, Map<number, string> | null>();
+  const fontMap = (fontObj: number) => {
+    if (!cmaps.has(fontObj)) {
+      const tu = objects.get(fontObj)?.dict.match(/\/ToUnicode (\d+) 0 R/);
+      const cm = tu ? objects.get(ref(tu[1]))?.stream : null;
+      cmaps.set(fontObj, cm ? parseToUnicode(cm) : null);
+    }
+    return cmaps.get(fontObj)!;
+  };
+  const decode = (hex: string, cmap: Map<number, string> | null) => {
+    const bytes = Buffer.from(hex, 'hex');
+    if (!cmap) return [...bytes].map((c) => WIN[c] ?? String.fromCharCode(c)).join('');
+    let out = '';
+    for (let i = 0; i + 1 < bytes.length; i += 2) out += cmap.get(bytes.readUInt16BE(i)) ?? '';
+    return out;
+  };
+  const pagesObj = [...objects.values()].find((o) => /\/Type \/Pages\b/.test(o.dict));
+  const kids = [...(pagesObj?.dict.match(/\/Kids \[([^\]]*)\]/)?.[1] ?? '').matchAll(/(\d+) 0 R/g)].map((k) => Number(k[1]));
+  const pages = kids.map((id) => {
+    const page = objects.get(id)?.dict ?? '';
+    const resRef = page.match(/\/Resources (\d+) 0 R/);
+    const resources = resRef ? objects.get(ref(resRef[1]))?.dict ?? '' : page;
+    const fonts = new Map([...(resources.match(/\/Font\s*<<([\s\S]*?)>>/)?.[1] ?? '').matchAll(/\/(\w+) (\d+) 0 R/g)].map((f) => [f[1]!, Number(f[2])]));
+    const contentRefs = [...(page.match(/\/Contents (\[[^\]]*\]|\d+ 0 R)/)?.[1] ?? '').matchAll(/(\d+) 0 R/g)].map((c) => Number(c[1]));
+    const content = contentRefs.map((c) => objects.get(c)?.stream ?? '').join('\n');
+    let cmap: Map<number, string> | null = null;
+    const parts: string[] = [];
+    for (const t of content.matchAll(/\/(\w+) [\d.]+ Tf|\[((?:<[0-9a-f]*>|[\s\d.-])*)\]\s*TJ/gi)) {
+      if (t[1] !== undefined) {
+        const f = fonts.get(t[1]);
+        cmap = f === undefined ? null : fontMap(f);
+      } else parts.push([...t[2]!.matchAll(/<([0-9a-f]*)>/gi)].map((h) => decode(h[1]!, cmap)).join(''));
+    }
+    return parts.join(' ').replace(/\s+/g, ' ');
+  });
   const links = [...raw.matchAll(/\/URI \(((?:\\.|[^)\\])*)\)/g)].map((l) => l[1]!.replace(/\\(.)/g, '$1'));
   return { pages, text: pages.join(' '), links };
 }

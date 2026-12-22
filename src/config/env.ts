@@ -97,6 +97,8 @@ const appSchema = dbSchema.extend({
   REPORT_TTL_DAYS: intFromEnv(30, 1, 30),
   // Future integrations (Milestone 3+). Accepted and kept out of logs; never required now.
   GOOGLE_PLACES_API_KEY: optionalString,
+  /** Optional. Enables the competitor map in the growth report PDF (Maps Static API must be enabled). */
+  GOOGLE_STATIC_MAPS_API_KEY: optionalString,
   PAGESPEED_API_KEY: optionalString,
   GOOGLE_PAGESPEED_API_KEY: optionalString,
   DATAFORSEO_LOGIN: optionalString,
@@ -114,6 +116,7 @@ const appSchema = dbSchema.extend({
 
 const workerSchema = dbSchema.extend({
   GOOGLE_PLACES_API_KEY: optionalString,
+  GOOGLE_STATIC_MAPS_API_KEY: optionalString,
   PAGESPEED_API_KEY: optionalString,
   GOOGLE_PAGESPEED_API_KEY: optionalString,
   LEAD_SHEET_WEBHOOK_URL: optionalString.refine((v) => v === undefined || /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(v), 'LEAD_SHEET_WEBHOOK_URL must be a https://script.google.com/macros/s/<id>/exec URL'),
@@ -143,6 +146,7 @@ export interface BrandingConfig {
 export interface WorkerConfig extends DbConfig {
   branding?: BrandingConfig;
   googlePlacesApiKey: string | undefined;
+  staticMapsApiKey?: string | undefined;
   pagespeedApiKey: string | undefined;
   leadSheetWebhookUrl: string | undefined;
   openAiApiKey: string | undefined;
@@ -169,6 +173,7 @@ export interface AppConfig extends DbConfig {
   };
   integrations: {
     googlePlacesApiKey: string | undefined;
+    staticMapsApiKey?: string | undefined;
     pagespeedApiKey: string | undefined;
     dataForSeoLogin: string | undefined;
     dataForSeoPassword: string | undefined;
@@ -227,6 +232,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     ...toDbConfig(parsed.data),
     branding: toBranding(parsed.data),
     googlePlacesApiKey: parsed.data.GOOGLE_PLACES_API_KEY,
+    staticMapsApiKey: parsed.data.GOOGLE_STATIC_MAPS_API_KEY,
     pagespeedApiKey: parsed.data.GOOGLE_PAGESPEED_API_KEY ?? parsed.data.PAGESPEED_API_KEY,
     leadSheetWebhookUrl: parsed.data.LEAD_SHEET_WEBHOOK_URL,
     openAiApiKey: parsed.data.OPENAI_API_KEY,
@@ -304,6 +310,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     },
     integrations: {
       googlePlacesApiKey: e.GOOGLE_PLACES_API_KEY,
+      staticMapsApiKey: e.GOOGLE_STATIC_MAPS_API_KEY,
       pagespeedApiKey: e.GOOGLE_PAGESPEED_API_KEY ?? e.PAGESPEED_API_KEY,
       dataForSeoLogin: e.DATAFORSEO_LOGIN,
       dataForSeoPassword: e.DATAFORSEO_PASSWORD,
