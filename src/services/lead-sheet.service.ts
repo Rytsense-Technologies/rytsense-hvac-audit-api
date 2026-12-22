@@ -39,17 +39,25 @@ export interface LeadSheetService {
 
 const given = (v: string | null | undefined) => (v && v.trim()) || 'Not given';
 
+/**
+ * A sheet cell that starts with = + - @ (or tab / carriage return) can be run as a formula.
+ * Prefix such user-supplied values with a single quote so the sheet stores them as text.
+ */
+export function sheetCell(v: string): string {
+  return /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+}
+
 export function sheetParams(lead: SheetLead): URLSearchParams {
   const [first, ...rest] = lead.name.trim().split(/\s+/);
   const consentLine = `${lead.consentVersion}: ${lead.consentText}`;
   const q = lead.qualifiers;
   const p = new URLSearchParams();
-  p.append('name', lead.name);
-  p.append('firstName', first ?? '');
-  p.append('lastName', rest.join(' '));
-  p.append('email', lead.email);
-  p.append('company', lead.company ?? '');
-  p.append('contactnumber', lead.phone);
+  p.append('name', sheetCell(lead.name));
+  p.append('firstName', sheetCell(first ?? ''));
+  p.append('lastName', sheetCell(rest.join(' ')));
+  p.append('email', sheetCell(lead.email));
+  p.append('company', sheetCell(lead.company ?? ''));
+  p.append('contactnumber', sheetCell(lead.phone));
   p.append(
     'messages',
     `Business type: ${given(q.businessType)} | Monthly calls: ${given(q.monthlyCalls)} | Start with: ${given(q.startWith)} | Software: ${given(q.software)}` +
@@ -60,7 +68,7 @@ export function sheetParams(lead: SheetLead): URLSearchParams {
   p.append('Date', lead.createdAt.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
   p.append('consent', 'true');
   p.append('consentAt', lead.consentAt.toISOString());
-  p.append('consentText', consentLine);
+  p.append('consentText', sheetCell(consentLine));
   p.append('auditId', lead.auditId);
   return p;
 }

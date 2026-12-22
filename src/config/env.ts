@@ -110,6 +110,8 @@ const appSchema = dbSchema.extend({
   ANTHROPIC_MODEL: optionalString,
   ANTHROPIC_TIMEOUT_MS: intFromEnv(45_000, 1_000, 120_000),
   ANTHROPIC_MAX_TOKENS: intFromEnv(2500, 256, 8192),
+  /** Output-token cap on each AI visibility answer (OpenAI, Gemini, Perplexity) to bound cost per audit. */
+  AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
   ADMIN_API_KEY: optionalString,
   ...brandingShape,
 });
@@ -123,6 +125,7 @@ const workerSchema = dbSchema.extend({
   OPENAI_API_KEY: optionalString,
   GEMINI_API_KEY: optionalString,
   PERPLEXITY_API_KEY: optionalString,
+  AI_VISIBILITY_MAX_TOKENS: intFromEnv(1024, 64, 8192),
   ...brandingShape,
 });
 
@@ -152,6 +155,7 @@ export interface WorkerConfig extends DbConfig {
   openAiApiKey: string | undefined;
   geminiApiKey: string | undefined;
   perplexityApiKey: string | undefined;
+  aiVisibilityMaxTokens?: number;
 }
 
 export interface AppConfig extends DbConfig {
@@ -165,6 +169,7 @@ export interface AppConfig extends DbConfig {
   leadSheetWebhookUrl: string | undefined;
   reportTtlDays: number;
   adminApiKey: string | undefined;
+  aiVisibilityMaxTokens?: number;
   anthropic?: {
     apiKey: string | undefined;
     model: string;
@@ -238,6 +243,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     openAiApiKey: parsed.data.OPENAI_API_KEY,
     geminiApiKey: parsed.data.GEMINI_API_KEY,
     perplexityApiKey: parsed.data.PERPLEXITY_API_KEY,
+    aiVisibilityMaxTokens: parsed.data.AI_VISIBILITY_MAX_TOKENS,
   };
 }
 
@@ -285,6 +291,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     // stops anyone believing leads are being pushed to a CRM when they are not.
     problems.push(`CRM_PROVIDER is set to "${e.CRM_PROVIDER}" but no CRM integration is implemented yet. Leave it empty until marketing supplies the CRM details (see docs/MILESTONE-2-CHECKLIST.md).`);
   }
+  if (e.NODE_ENV === 'production' && e.ADMIN_API_KEY !== undefined && e.ADMIN_API_KEY.length < 32) {
+    // Unset leaves the admin API disabled; a short key is refused rather than left guessable.
+    problems.push('ADMIN_API_KEY must be at least 32 characters in production');
+  }
   if ((e.DATAFORSEO_LOGIN === undefined) !== (e.DATAFORSEO_PASSWORD === undefined)) {
     problems.push('DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD must be set together');
   }
@@ -302,6 +312,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     leadSheetWebhookUrl: e.LEAD_SHEET_WEBHOOK_URL,
     reportTtlDays: e.REPORT_TTL_DAYS,
     adminApiKey: e.ADMIN_API_KEY,
+    aiVisibilityMaxTokens: e.AI_VISIBILITY_MAX_TOKENS,
     anthropic: {
       apiKey: e.ANTHROPIC_API_KEY,
       model: e.ANTHROPIC_MODEL ?? 'claude-sonnet-4-20250514',

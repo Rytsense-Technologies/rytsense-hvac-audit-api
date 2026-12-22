@@ -140,6 +140,7 @@ export function createApp(deps: AppDeps): Express {
   );
 
   app.use(notFound);
-  app.use(errorHandler(logger, { exposeErrors: config.nodeEnv !== 'production' }));
+  // Stack traces only when NODE_ENV is explicitly development, never by omission.
+  app.use(errorHandler(logger, { exposeErrors: config.nodeEnv === 'development' }));
   return app;
 }

@@ -34,6 +34,7 @@ export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, J
         openAiApiKey: config.integrations.openAiApiKey,
         geminiApiKey: config.integrations.geminiApiKey,
         perplexityApiKey: config.integrations.perplexityApiKey,
+        maxOutputTokens: config.aiVisibilityMaxTokens,
       }),
     })),
     [JOB_TYPES.auditWebsite]: withGrowthTrigger(createAuditWebsiteHandler({
