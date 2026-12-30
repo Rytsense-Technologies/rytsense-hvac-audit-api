@@ -15,7 +15,7 @@ export interface StubListing {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const at = (latitude: number, longitude: number) => ({ latitude, longitude });
 
-export function googleStub(opts: { listing?: StubListing; rankAt?: (lat: number, lng: number) => number; gridStatus?: (n: number) => number } = {}) {
+export function googleStub(opts: { listing?: StubListing; rankAt?: (lat: number, lng: number) => number; gridStatus?: (n: number) => number; gridError?: unknown } = {}) {
   const calls = { grid: 0, details: 0, search: 0, suggest: 0, bodies: [] as Record<string, unknown>[], urls: [] as string[], masks: [] as string[] };
   const listing = { website: 'https://northside.example/', businessStatus: 'OPERATIONAL', reviews: 100, ...opts.listing };
   const lead = {
@@ -56,7 +56,7 @@ export function googleStub(opts: { listing?: StubListing; rankAt?: (lat: number,
       if (body.pageSize === 20) {
         calls.grid += 1;
         const status = opts.gridStatus?.(calls.grid) ?? 200;
-        if (status !== 200) return json({}, status);
+        if (status !== 200) return json(opts.gridError ?? {}, status);
         const c = body.locationBias.circle.center;
         const rank = opts.rankAt?.(c.latitude, c.longitude) ?? 5;
         const places: unknown[] = [...RIVALS.map(rival), ...Array.from({ length: 16 }, (_, i) => ({ id: `ChIJother0000000${i}`, displayName: { text: `Other ${i}` } }))];

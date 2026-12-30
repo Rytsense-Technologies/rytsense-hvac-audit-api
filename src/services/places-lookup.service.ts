@@ -75,6 +75,20 @@ export interface VisitorHints {
   language?: string | null;
 }
 
+/** Which Google quota a 429 is about, such as "SearchTextRequestPerDayPerProject = 100". '' when Google does not say. */
+async function quotaName(res: Response): Promise<string> {
+  try {
+    const read = await readBoundedText(res, 20_000);
+    if (!read.ok) return '';
+    const body = JSON.parse(read.text) as { error?: { details?: { metadata?: { quota_limit?: unknown; quota_limit_value?: unknown } }[] } };
+    const meta = body.error?.details?.find((d) => typeof d.metadata?.quota_limit === 'string')?.metadata;
+    const word = (v: unknown) => String(v ?? '').replace(/[^\w.-]/g, '').slice(0, 80);
+    return meta ? `${word(meta.quota_limit)}${meta.quota_limit_value ? ` = ${word(meta.quota_limit_value)}` : ''}` : '';
+  } catch {
+    return '';
+  }
+}
+
 export type LookupFailure = { status: 'no_key' } | { status: 'not_found' } | { status: 'unavailable'; detail: string; permanent: boolean };
 export type Lookup<T> = { status: 'ok'; value: T } | LookupFailure;
 
@@ -222,10 +236,15 @@ export function createPlacesLookupService(opts: {
         headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': mask, ...(body ? { 'Content-Type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
+      if (res.status === 429) {
+        // A used-up daily quota stays used up until midnight Pacific time: asking again is pointless.
+        const quota = await quotaName(res);
+        return unavailable(quota ? `http_429 ${quota}` : 'http_429', /PerDay/i.test(quota));
+      }
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
         if (res.status === 404 || (res.status === 400 && !body)) return { status: 'not_found' };
-        return unavailable(`http_${res.status}`, res.status < 500 && res.status !== 429 && res.status !== 408);
+        return unavailable(`http_${res.status}`, res.status < 500 && res.status !== 408);
       }
       const read = await readBoundedText(res, MAX_BYTES);
       if (!read.ok) return unavailable('response_too_large', true);

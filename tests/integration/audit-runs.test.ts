@@ -23,7 +23,7 @@ import { evaluateAiAnswer, type AiVisibilityService } from '../../src/services/a
 import { createGbpResolver } from '../../src/services/gbp-resolver.service';
 import { createGrowthReportService } from '../../src/services/growth/growth-report.service';
 import { createPlacesLookupService } from '../../src/services/places-lookup.service';
-import { createPlacesService } from '../../src/services/places.service';
+import { createPlacesService, type PlacesService } from '../../src/services/places.service';
 import { crawlWebsite } from '../../src/services/website-audit/crawler';
 import { silentLogger } from '../../src/utils/logger';
 import { clearAuditData, countRows, createTestPool, testAppSettings } from '../helpers/db';
@@ -49,7 +49,7 @@ const ai: AiVisibilityService = {
   }) as never,
 };
 
-function world(opts: Parameters<typeof googleStub>[0] & { cap?: number; keywords?: number; key?: string | undefined } = {}) {
+function world(opts: Parameters<typeof googleStub>[0] & { cap?: number; keywords?: number; key?: string | undefined; placesService?: PlacesService } = {}) {
   const stub = googleStub(opts);
   const places = createPlacesLookupService({ apiKey: 'key' in opts ? opts.key : 'test-key', fetchImpl: stub.fetchImpl, gbpResolver: createGbpResolver() });
   const grid = { keywords: opts.keywords ?? 1, dailyScanCap: opts.cap ?? 20 };
@@ -67,7 +67,7 @@ function world(opts: Parameters<typeof googleStub>[0] & { cap?: number; keywords
           crawl: () => crawlWebsite(SITE, { fetcher: fakeFetcher(healthySiteRoutes()).fetcher }),
         }),
       ),
-      [JOB_TYPES.auditCollect]: withGrowthTrigger(createAuditCollectHandler({ gbpResolver: createGbpResolver(), placesService: createPlacesService({ apiKey: undefined }), aiVisibilityService: ai })),
+      [JOB_TYPES.auditCollect]: withGrowthTrigger(createAuditCollectHandler({ gbpResolver: createGbpResolver(), placesService: opts.placesService ?? createPlacesService({ apiKey: undefined }), aiVisibilityService: ai })),
       [JOB_TYPES.growthReport]: createGrowthReportHandler({ service: () => growth }),
     },
   });
@@ -278,6 +278,35 @@ describe('grid searches', () => {
     await w.drain();
     expect(w.stub.calls.grid).toBe(6);
     expect((await w.progress(token)).body.data).toMatchObject({ state: 'ready', counts: { spots: 0 } });
+  });
+
+  it("finishes without waiting when Google's daily quota is used up", async () => {
+    let rivalSearches = 0;
+    const placesService: PlacesService = {
+      ...createPlacesService({ apiKey: undefined }),
+      searchLocalRivals: async () => {
+        rivalSearches += 1;
+        return { status: 'transient_error', reason: 'rate_limited', detail: 'Places search rate limited (HTTP 429)' };
+      },
+    };
+    const w = world({ gridStatus: () => 429, gridError: { error: { details: [{ metadata: { quota_limit: 'SearchTextRequestPerDayPerProject', quota_limit_value: '100' } }] } }, placesService });
+    const token = await w.start();
+    await w.drain();
+    expect(w.stub.calls.grid).toBe(6);
+    expect(rivalSearches).toBe(1);
+    const { rows } = await pool.query("SELECT type, status, attempts, last_error FROM jobs WHERE type IN ('audit.grid', 'audit.collect') ORDER BY type");
+    expect(rows).toMatchObject([{ type: 'audit.collect', status: 'succeeded', attempts: 1 }, { type: 'audit.grid', status: 'failed', attempts: 1 }]);
+    expect(rows[1].last_error).toContain('SearchTextRequestPerDayPerProject = 100');
+    const { state, steps } = (await w.progress(token)).body.data;
+    expect(state).toBe('ready');
+    expect(steps.map((s: { state: string }) => s.state)).toEqual(['done', 'skipped', 'skipped', 'done', 'done', 'done']);
+  });
+
+  it('keeps retrying a short burst limit', async () => {
+    const w = world({ gridStatus: (n) => (n <= 6 ? 429 : 200) });
+    const token = await w.start();
+    await w.drain();
+    expect((await w.progress(token)).body.data.counts.spots).toBe(49);
   });
 });
 

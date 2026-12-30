@@ -78,13 +78,16 @@ export async function collectAuditRun(job: Job, { pool, logger }: JobContext, de
       ownAddress: details.formattedAddress,
       ownWebsite: details.websiteUri ?? audit.website,
     });
-    if (res.status === 'transient_error' && job.attempts < job.max_attempts) throw new Error(`Rival discovery transient error (${res.reason}): ${res.detail}`);
+    // A visitor is watching this run, so it gets one quick retry, and none when Google's quota is used up.
+    // The report then says the rivals were not checked.
+    if (res.status === 'transient_error' && res.reason !== 'rate_limited' && job.attempts < Math.min(2, job.max_attempts)) throw new Error(`Rival discovery transient error (${res.reason}): ${res.detail}`);
     if (res.status === 'ok') {
       searched = res.rivals.map((r) => ({ rank: r.rank, name: r.name, placeId: r.placeId, reviewCount: r.reviewCount, rating: r.rating, mapPosition: r.mapPosition, website: r.websiteUri, address: r.formattedAddress, primaryType: r.primaryType ?? null }));
       rivals = searched;
       rivalsStatus = rivals.length ? 'completed' : 'no_results_found';
     } else if (res.status !== 'api_key_missing') {
       rivalsStatus = 'failed';
+      logger.warn('rival search failed; the audit goes on without rivals', { auditId, reason: 'reason' in res ? res.reason : res.status });
     }
   }
 
