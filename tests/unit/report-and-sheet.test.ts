@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 
-import { createLeadSheetService, sheetParams, type SheetLead } from '../../src/services/lead-sheet.service';
+import { createLeadSheetService, sheetCell, sheetParams, type SheetLead } from '../../src/services/lead-sheet.service';
 import { createReportService, pollDelaySeconds } from '../../src/services/report.service';
 import { hashReportToken, hashToken, newToken } from '../../src/utils/crypto';
 
@@ -96,6 +96,18 @@ describe('Google Sheet mirror', () => {
     });
     expect(p.messages).toContain('Business type: Residential HVAC service');
     expect(p.messages).toContain(`Audit ID: ${LEAD.auditId}`);
+  });
+
+  it('stores user values that look like formulas as text', () => {
+    expect(sheetCell('=HYPERLINK("https://x.example","y")')).toBe(`'=HYPERLINK("https://x.example","y")`);
+    expect(sheetCell('+1 512-555-0199')).toBe(`'+1 512-555-0199`);
+    expect(sheetCell('-2+3')).toBe(`'-2+3`);
+    expect(sheetCell('@SUM(A1)')).toBe(`'@SUM(A1)`);
+    expect(sheetCell('Dana Rivera')).toBe('Dana Rivera');
+    const p = Object.fromEntries(sheetParams({ ...LEAD, name: '=cmd Rivera', company: '@evil' }));
+    expect(p.name).toBe(`'=cmd Rivera`);
+    expect(p.firstName).toBe(`'=cmd`);
+    expect(p.company).toBe(`'@evil`);
   });
 
   it('not configured -> not sent', async () => {

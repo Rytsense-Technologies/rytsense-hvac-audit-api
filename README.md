@@ -92,6 +92,7 @@ notepad .env
 | `GRID_KEYWORDS` / `GRID_DAILY_SCAN_CAP` | no | Google Maps grid: keywords per audit (1), keyword grids per day (20). See docs/API.md |
 | `DUPLICATE_WINDOW_MINUTES` | no | Identical submissions within this window return the first audit. Default 10 |
 | `LOG_LEVEL` | no | `debug`, `info` (default), `warn`, `error`, `silent` |
+| `AI_VISIBILITY_MAX_TOKENS` | no | Output-token cap per AI visibility answer. Default 1024 |
 | `CRM_PROVIDER` | **leave empty** | Startup fails if set: no CRM integration exists yet |
 | `GOOGLE_PLACES_API_KEY`, `PAGESPEED_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | no | Milestone 3 placeholders, unused |
 | `RYTSENSE_BOOKING_URL`, `RYTSENSE_WEBSITE_URL`, `RYTSENSE_CONTACT_EMAIL`, `RYTSENSE_CONTACT_PHONE` | no | Growth report call to action and contact details (docs/GROWTH-REPORT.md) |

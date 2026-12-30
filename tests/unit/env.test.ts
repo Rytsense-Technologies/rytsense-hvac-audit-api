@@ -56,6 +56,16 @@ describe('loadConfig', () => {
     expect(problems({ ...base, DATAFORSEO_LOGIN: 'x' }).join()).toMatch(/must be set together/);
   });
 
+  it('requires a long ADMIN_API_KEY in production and never echoes it', () => {
+    const prod = { ...base, NODE_ENV: 'production', FRONTEND_ORIGINS: 'https://rytsensetech.com' };
+    const p = problems({ ...prod, ADMIN_API_KEY: 'short-admin-key' });
+    expect(p.join()).toMatch(/ADMIN_API_KEY must be at least 32 characters/);
+    expect(p.join()).not.toContain('short-admin-key');
+    expect(problems({ ...prod, ADMIN_API_KEY: 'a'.repeat(32) })).toEqual([]);
+    expect(problems(prod)).toEqual([]);
+    expect(problems({ ...base, ADMIN_API_KEY: 'short-admin-key' })).toEqual([]);
+  });
+
   it('database scripts need only the database settings', () => {
     expect(loadDbConfig({ DATABASE_URL: base.DATABASE_URL }).migrationDatabaseUrl).toBe(base.DATABASE_URL);
     expect(loadDbConfig({ DATABASE_URL: base.DATABASE_URL, MIGRATION_DATABASE_URL: 'postgresql://u@direct.neon.tech/db' }).migrationDatabaseUrl).toBe('postgresql://u@direct.neon.tech/db');
