@@ -19,6 +19,14 @@ export const CONSENT_VERSION = 'hvac-audit-v1-2026-12-17';
 /** Channels this consent covers. Used by future email/call code; SMS is deliberately absent. */
 export const CONSENT_CHANNELS = ['email', 'call'] as const;
 
+/**
+ * Audit runs (/hvac/free-hvac-audit/): the checkbox on the form shown after the audit has run.
+ * This wording covers text messages too, so its channels differ from the older form's.
+ */
+export const RUN_CONSENT_TEXT = 'I agree that Rytsense may email, call or text me about my audit. Message and data rates may apply. Reply STOP to opt out.';
+export const RUN_CONSENT_VERSION = 'hvac-audit-v2-2026-12-30';
+export const RUN_CONSENT_CHANNELS = ['email', 'call', 'sms'] as const;
+
 /** Lead source tag (brief section 1 and the hidden `source` field on the form). */
 export const LEAD_SOURCE = 'free audit';
 

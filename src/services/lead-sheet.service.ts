@@ -15,15 +15,19 @@
 export const SHEET_SOURCE = 'hvac-seo-audit';
 export const SHEET_PAGE = 'Free HVAC Lead Audit - /hvac/free-seo-audit/';
 
+export const SHEET_RUN_PAGE = 'Free HVAC Audit - /hvac/free-hvac-audit/';
+
 export interface SheetLead {
+  /** 'run' = the audit page where the form comes last. */
+  flow?: 'form' | 'run';
   auditId: string;
   name: string;
   email: string;
   phone: string;
   company: string | null;
-  website: string;
+  website: string | null;
   gbpLink: string | null;
-  qualifiers: { businessType?: string; monthlyCalls?: string; startWith?: string; software?: string };
+  qualifiers: { businessType?: string; monthlyCalls?: string; startWith?: string; software?: string; keywords?: string; area?: string; afterHours?: string; replySpeed?: string };
   consentVersion: string;
   consentText: string;
   consentAt: Date;
@@ -52,11 +56,13 @@ export function sheetParams(lead: SheetLead): URLSearchParams {
   p.append('contactnumber', lead.phone);
   p.append(
     'messages',
-    `Business type: ${given(q.businessType)} | Monthly calls: ${given(q.monthlyCalls)} | Start with: ${given(q.startWith)} | Software: ${given(q.software)}` +
-      ` | GMB: ${given(lead.gbpLink)} | Website: ${lead.website} | Consent: yes (${consentLine}) at ${lead.consentAt.toISOString()} | Audit ID: ${lead.auditId}`,
+    (lead.flow === 'run'
+      ? `Searches: ${given(q.keywords)} | Area: ${given(q.area)} | After hours: ${given(q.afterHours)} | Reply speed: ${given(q.replySpeed)}`
+      : `Business type: ${given(q.businessType)} | Monthly calls: ${given(q.monthlyCalls)} | Start with: ${given(q.startWith)} | Software: ${given(q.software)}`) +
+      ` | GMB: ${given(lead.gbpLink)} | Website: ${given(lead.website)} | Consent: yes (${consentLine}) at ${lead.consentAt.toISOString()} | Audit ID: ${lead.auditId}`,
   );
   p.append('Source', SHEET_SOURCE);
-  p.append('Page', SHEET_PAGE);
+  p.append('Page', lead.flow === 'run' ? SHEET_RUN_PAGE : SHEET_PAGE);
   p.append('Date', lead.createdAt.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
   p.append('consent', 'true');
   p.append('consentAt', lead.consentAt.toISOString());

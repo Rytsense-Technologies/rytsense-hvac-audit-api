@@ -154,7 +154,8 @@ export async function purgeExpiredGrowthReports(db: Queryable, now: Date = new D
 
 export interface GrowthAuditRow {
   id: string;
-  website: string;
+  /** Null when an audit run's business has no website. */
+  website: string | null;
   created_at: Date;
   place_id: string | null;
   business_name: string | null;
@@ -180,10 +181,10 @@ export async function findGrowthAudit(db: Queryable, auditId: string): Promise<G
   const { rows } = await db.query<GrowthAuditRow>(
     `SELECT a.id, a.website, a.created_at, a.place_id, a.business_name, a.city, a.gbp_address, a.gbp_phone, a.gbp_website, a.gbp_rating,
             a.gbp_review_count, a.gbp_primary_type, a.gbp_opening_hours, a.collection_diagnostics, a.website_profile,
-            l.no_gbp, l.company, v.snapshot AS reviewed_snapshot, v.approved_at AS reviewed_approved_at,
+            COALESCE(l.no_gbp, a.place_id IS NULL AND a.gbp_link IS NULL) AS no_gbp, COALESCE(l.company, a.submitted_name) AS company, v.snapshot AS reviewed_snapshot, v.approved_at AS reviewed_approved_at,
             p.preview_status, p.expires_at AS preview_expires_at
      FROM audits a
-     JOIN leads l ON l.id = a.lead_id
+     LEFT JOIN leads l ON l.id = a.lead_id
      LEFT JOIN reports v ON v.audit_id = a.id AND v.kind = 'reviewed'
      LEFT JOIN reports p ON p.audit_id = a.id AND p.kind = 'instant_preview'
      WHERE a.id = $1`,
@@ -205,7 +206,7 @@ export async function findGrowthCheckRows(db: Queryable, auditId: string): Promi
 export async function countActiveCollectors(db: Queryable, auditId: string, exceptJobId: string | null): Promise<number> {
   const { rows } = await db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM jobs
-     WHERE audit_id = $1 AND type IN ('audit.collect', 'audit.website') AND status IN ('queued', 'running') AND ($2::uuid IS NULL OR id <> $2::uuid)`,
+     WHERE audit_id = $1 AND type IN ('audit.collect', 'audit.website', 'audit.grid') AND status IN ('queued', 'running') AND ($2::uuid IS NULL OR id <> $2::uuid)`,
     [auditId, exceptJobId],
   );
   return rows[0]?.n ?? 0;

@@ -6,7 +6,63 @@
  */
 import swaggerJsdoc from 'swagger-jsdoc';
 
-import { CONSENT_VERSION, LEAD_SOURCE, SUBMITTED_MESSAGE, THANK_YOU } from './content';
+import { AFTER_HOURS, REPLY_SPEED } from '../validators/audit-run.validator';
+import { CONSENT_VERSION, LEAD_SOURCE, RUN_CONSENT_VERSION, SUBMITTED_MESSAGE, THANK_YOU } from './content';
+
+type Json = Record<string, unknown>;
+const str = (maxLength: number, extra: Json = {}): Json => ({ type: 'string', maxLength, ...extra });
+const fail = (description: string): Json => ({ description, content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } });
+const body = (properties: Json, required: string[]): Json => ({ required: true, content: { 'application/json': { schema: { type: 'object', additionalProperties: false, required, properties } } } });
+const ok = (description: string): Json => ({ description, content: { 'application/json': { schema: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' }, data: { type: 'object' } } } } } });
+
+const placesPath = (summary: string, properties: Json, required: string[]): Json => ({
+  post: { tags: ['Audit page'], summary, requestBody: body(properties, required), responses: { 200: ok('Found. See docs/API.md for the fields.'), 400: fail('Validation failed'), 404: fail('Not found on Google'), 429: fail('Too many searches'), 503: fail('Business search is not available') } },
+});
+
+/** Business search and audit runs of the /hvac/free-hvac-audit/ page. */
+const AUDIT_PAGE_PATHS: Json = {
+  '/api/v1/places/suggest': placesPath('Suggest businesses while typing', { q: str(200), session: str(64) }, ['q']),
+  '/api/v1/places/search': placesPath('Search businesses', { q: str(200) }, ['q']),
+  '/api/v1/places/link': placesPath('Find the business behind a Google Maps link', { url: str(2048) }, ['url']),
+  '/api/v1/places/details': placesPath('Read a Google listing', { place_id: str(300), session: str(64) }, ['place_id']),
+  '/api/v1/places/area': placesPath('Find an address or town for the map center', { q: str(200) }, ['q']),
+  '/api/v1/audit-runs': {
+    post: {
+      tags: ['Audit page'],
+      summary: 'Start an audit before any contact details are given',
+      parameters: [{ in: 'header', name: 'Idempotency-Key', required: false, schema: { type: 'string' } }],
+      requestBody: body(
+        {
+          place_id: str(300), gbp_link: str(2048), business_name: str(200), city: str(120), website: str(2048),
+          keywords: { type: 'array', minItems: 1, maxItems: 3, items: str(60) },
+          center: { type: 'object', additionalProperties: false, required: ['lat', 'lng'], properties: { lat: { type: 'number' }, lng: { type: 'number' } } },
+          area_miles: { type: 'number', minimum: 1, maximum: 20, multipleOf: 0.5 },
+        },
+        ['keywords', 'area_miles'],
+      ),
+      responses: { 201: ok('Started; `data.runToken` reads its progress'), 400: fail('Validation failed'), 404: fail('Business not found'), 409: fail('Idempotency-Key used for another body'), 422: fail('Permanently closed'), 429: fail('Too many audits'), 503: fail('Google could not be read') },
+    },
+  },
+  '/api/v1/audit-runs/current': {
+    get: { tags: ['Audit page'], summary: 'Progress of a run (no scores)', security: [{ BearerToken: [] }], responses: { 200: ok('Step states and counts'), 401: fail('Missing run token'), 404: fail('Unknown run token'), 410: fail('Expired') } },
+  },
+  '/api/v1/audit-runs/unlock': {
+    post: {
+      tags: ['Audit page'],
+      summary: 'Save the contact details and get the report token',
+      security: [{ BearerToken: [] }],
+      requestBody: body(
+        {
+          name: str(200), email: str(254), phone: str(40), company: str(200),
+          consent: { type: 'boolean', enum: [true] }, consent_version: { type: 'string', enum: [RUN_CONSENT_VERSION] }, consent_at: { type: 'string', format: 'date-time' },
+          after_hours: { type: 'string', enum: [...AFTER_HOURS] }, reply_speed: { type: 'string', enum: [...REPLY_SPEED] },
+        },
+        ['name', 'email', 'phone', 'consent', 'consent_version', 'consent_at'],
+      ),
+      responses: { 200: ok('`data.reportToken` opens the report'), 400: fail('Validation failed'), 401: fail('Missing run token'), 404: fail('Unknown run token'), 409: fail('Still running, or failed'), 410: fail('Expired') },
+    },
+  },
+};
 
 export function buildOpenApiSpec(): Record<string, unknown> {
   const options: swaggerJsdoc.Options = {
@@ -45,6 +101,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
         { name: 'Health', description: 'Liveness and readiness probes' },
         { name: 'Audits', description: 'Audit submission and public status polling' },
         { name: 'Reports', description: 'Provisional instant report polling' },
+        { name: 'Audit page', description: 'Business search and audit runs of /hvac/free-hvac-audit/' },
       ],
       components: {
         securitySchemes: {
@@ -276,6 +333,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
             },
           },
         },
+        ...AUDIT_PAGE_PATHS,
         '/api/v1/audits': {
           post: {
             tags: ['Audits'],

@@ -93,3 +93,19 @@ Additive only. Adds `audits.website_profile`, `rivals.website`, `rivals.address`
 Order: apply 0004, then deploy the code at once. New code without 0004 cannot store competitors, so Google collection jobs fail and retry until it is applied.
 
 Retention: the report content and PDF are removed when the instant report expires (`REPORT_TTL_DAYS`). Scores and version history stay. Audits with a reviewed report keep everything.
+
+## Migration 0005: audit runs (not yet applied to production)
+
+Additive. An audit can now exist before its lead, and a business can have no website.
+
+| Change | Purpose |
+|---|---|
+| `leads.website`, `audits.website`, `audits.lead_id` nullable | `audits_form_is_complete` keeps lead and website required for the original form (`flow = 'form'`) |
+| `audits.flow`, `run_token_hash`, `submitted_name`, `submitted_city`, `keywords`, `scan_center`, `area_miles`, `service_area_business`, `gbp_maps_url`, `unlocked_at` | What the visitor picked; only the hash of the run token is stored |
+| `rivals.location` | Rival position on the map |
+| `grid_points` | One row per grid point and keyword: position, rank (21 = not in the first 20), top 3 |
+| `grid_scans` | One row per keyword grid sent to Google, counted by `GRID_DAILY_SCAN_CAP`; survives a purge |
+
+Order: apply 0005, then deploy the code at once. New code without 0005 cannot collect any audit.
+
+Retention: a run that expires (24 hours) before anyone leaves contact details is deleted with everything collected for it. An unlocked run follows `REPORT_TTL_DAYS`.

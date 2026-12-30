@@ -2,14 +2,16 @@
  * Background worker entry point (Render Background Worker: `node dist/src/worker.js`).
  * Registers all supported job handlers (`audit.collect`, `audit.website`, `report.growth`, `lead.sheet_sync`).
  */
-import { ConfigError, loadDotEnv, loadWorkerConfig, toBranding, type WorkerConfig } from './config/env';
+import { ConfigError, DEFAULT_GRID, loadDotEnv, loadWorkerConfig, toBranding, type WorkerConfig } from './config/env';
 import { createPool } from './db/pool';
 import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { createAuditGridHandler } from './jobs/audit-grid.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
 import { createGrowthReportHandler, withGrowthTrigger } from './jobs/growth-report.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
 import { JOB_TYPES } from './jobs/queue';
 import { createWorker, type JobHandler } from './jobs/worker';
+import { createPlacesLookupService } from './services/places-lookup.service';
 import { createAiReadinessService } from './services/ai-readiness.service';
 import { createAiVisibilityService } from './services/ai-visibility.service';
 import { createGbpResolver } from './services/gbp-resolver.service';
@@ -34,6 +36,10 @@ export function buildWorkerHandlers(config: WorkerConfig): Record<string, JobHan
     [JOB_TYPES.auditWebsite]: withGrowthTrigger(createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.pagespeedApiKey }),
       aiReadiness: createAiReadinessService({ geminiApiKey: config.geminiApiKey }),
+    })),
+    [JOB_TYPES.auditGrid]: withGrowthTrigger(createAuditGridHandler({
+      places: createPlacesLookupService({ apiKey: config.googlePlacesApiKey }),
+      grid: config.grid ?? DEFAULT_GRID,
     })),
     [JOB_TYPES.growthReport]: createGrowthReportHandler({
       service: (pool) => createGrowthReportService({ pool, branding: config.branding ?? toBranding(), pdfAssets: createPdfAssetFetcher({ staticMapsApiKey: config.staticMapsApiKey }) }),

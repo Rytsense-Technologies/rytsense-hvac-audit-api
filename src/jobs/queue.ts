@@ -18,6 +18,8 @@ export const JOB_TYPES = {
   auditCollect: 'audit.collect',
   /** Instant preview report from the public website (crawler + PageSpeed). */
   auditWebsite: 'audit.website',
+  /** 7 x 7 Google Maps rank grid of an audit run. */
+  auditGrid: 'audit.grid',
   /** Mirror the lead into the existing Google Sheet via the shared Apps Script. */
   leadSheetSync: 'lead.sheet_sync',
   /** HVAC Growth Audit Report and its PDF, after the collectors finish. */

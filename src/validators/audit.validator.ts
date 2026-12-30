@@ -59,7 +59,7 @@ const checkbox = anyValue().transform((v, ctx) => {
 });
 
 /** Trimmed required text with a maximum length; then an optional normaliser. */
-function requiredText(opts: { required: string; invalid: string; max: number; normalize?: (s: string) => string | null }) {
+export function requiredText(opts: { required: string; invalid: string; max: number; normalize?: (s: string) => string | null }) {
   return anyValue().transform((v, ctx) => {
     if (isBlank(v)) {
       ctx.addIssue({ code: 'custom', message: opts.required });
@@ -83,7 +83,7 @@ const emailFormat = z.email();
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
 /** Optional single-line text up to max characters; blank becomes null. */
-function optionalText(max: number, invalid: string) {
+export function optionalText(max: number, invalid: string) {
   return anyValue().transform((v, ctx) => {
     if (isBlank(v)) return null;
     if (typeof v !== 'string' || v.trim().length > max || CONTROL_CHARS.test(v.trim())) {
@@ -93,6 +93,18 @@ function optionalText(max: number, invalid: string) {
     return v.trim();
   });
 }
+
+/** Browser time of the consent tick; blank becomes null. */
+export const consentAt = anyValue().transform((v, ctx) => {
+  if (isBlank(v)) return null;
+  const t = typeof v === 'string' && ISO_UTC.test(v) ? Date.parse(v) : NaN;
+  // The browser clock may be off; accept 2 days back and 1 day ahead of the server clock.
+  if (!Number.isFinite(t) || t < Date.now() - 2 * 86_400_000 || t > Date.now() + 86_400_000) {
+    ctx.addIssue({ code: 'custom', message: MESSAGES.consentAtInvalid });
+    return z.NEVER;
+  }
+  return new Date(t);
+});
 
 const submissionSchema = z.strictObject({
     gbp_link: anyValue().transform((v, ctx) => {
@@ -120,16 +132,7 @@ const submissionSchema = z.strictObject({
     start_with: optionalText(200, MESSAGES.qualifierInvalid),
     software: optionalText(200, MESSAGES.qualifierInvalid),
     consent_version: anyValue().refine((v) => isBlank(v) || v === CONSENT_VERSION, MESSAGES.consentVersionMismatch),
-    consent_at: anyValue().transform((v, ctx) => {
-      if (isBlank(v)) return null;
-      const t = typeof v === 'string' && ISO_UTC.test(v) ? Date.parse(v) : NaN;
-      // The browser clock may be off; accept 2 days back and 1 day ahead of the server clock.
-      if (!Number.isFinite(t) || t < Date.now() - 2 * 86_400_000 || t > Date.now() + 86_400_000) {
-        ctx.addIssue({ code: 'custom', message: MESSAGES.consentAtInvalid });
-        return z.NEVER;
-      }
-      return new Date(t);
-    }),
+    consent_at: consentAt,
     source: anyValue().refine((v) => v === undefined || v === LEAD_SOURCE, MESSAGES.sourceInvalid),
   });
 
@@ -168,7 +171,7 @@ export interface AuditSubmission {
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; errors: FieldError[] };
 
-function toFieldErrors(error: z.ZodError): FieldError[] {
+export function toFieldErrors(error: z.ZodError): FieldError[] {
   const out: FieldError[] = [];
   const seen = new Set<string>();
   const add = (field: string, message: string) => {

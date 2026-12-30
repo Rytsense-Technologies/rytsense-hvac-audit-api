@@ -144,7 +144,7 @@ export interface ReviewInputExport {
   auditId: string;
   catalogueVersion: string;
   auditStatus: string;
-  website: string;
+  website: string | null;
   business: ReviewedReportSnapshot['business'];
   automatedBaseline: {
     scores: unknown;

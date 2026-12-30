@@ -89,7 +89,15 @@ const appSchema = dbSchema.extend({
   RATE_LIMIT_SUBMIT_MAX: intFromEnv(5, 1, 10000),
   /** Report polling (GET /api/v1/reports/current) has its own per-IP budget per window. */
   RATE_LIMIT_REPORT_MAX: intFromEnv(300, 1, 100000),
+  /** Business search and lookup (POST /api/v1/places/*) per IP per minute. */
+  RATE_LIMIT_PLACES_MAX: intFromEnv(30, 1, 100000),
+  /** New audit runs (POST /api/v1/audit-runs) per IP per window. */
+  RATE_LIMIT_RUN_MAX: intFromEnv(5, 1, 10000),
   DUPLICATE_WINDOW_MINUTES: intFromEnv(10, 0, 1440),
+  /** Audit runs: how many of the visitor's keywords get a 49-point Google Maps grid (0 = no grid). */
+  GRID_KEYWORDS: intFromEnv(1, 0, 3),
+  /** Keyword grids sent to Google per rolling 24 hours, over all visitors (49 paid searches each). */
+  GRID_DAILY_SCAN_CAP: intFromEnv(20, 0, 10000),
   CRM_PROVIDER: optionalString,
   /** Shared Google Apps Script web app that writes website leads to the Google Sheet. Optional. */
   LEAD_SHEET_WEBHOOK_URL: optionalString.refine((v) => v === undefined || /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(v), 'LEAD_SHEET_WEBHOOK_URL must be a https://script.google.com/macros/s/<id>/exec URL'),
@@ -115,6 +123,10 @@ const appSchema = dbSchema.extend({
 });
 
 const workerSchema = dbSchema.extend({
+  /** Audit runs: how many of the visitor's keywords get a 49-point Google Maps grid (0 = no grid). */
+  GRID_KEYWORDS: intFromEnv(1, 0, 3),
+  /** Keyword grids sent to Google per rolling 24 hours, over all visitors (49 paid searches each). */
+  GRID_DAILY_SCAN_CAP: intFromEnv(20, 0, 10000),
   GOOGLE_PLACES_API_KEY: optionalString,
   GOOGLE_STATIC_MAPS_API_KEY: optionalString,
   PAGESPEED_API_KEY: optionalString,
@@ -143,7 +155,16 @@ export interface BrandingConfig {
   contactPhone: string | null;
 }
 
+/** Google Maps grid limits for audit runs. */
+export interface GridConfig {
+  keywords: number;
+  dailyScanCap: number;
+}
+
+export const DEFAULT_GRID: GridConfig = { keywords: 1, dailyScanCap: 20 };
+
 export interface WorkerConfig extends DbConfig {
+  grid?: GridConfig;
   branding?: BrandingConfig;
   googlePlacesApiKey: string | undefined;
   staticMapsApiKey?: string | undefined;
@@ -155,11 +176,12 @@ export interface WorkerConfig extends DbConfig {
 }
 
 export interface AppConfig extends DbConfig {
+  grid?: GridConfig;
   branding?: BrandingConfig;
   port: number;
   frontendOrigins: string[];
   trustProxy: number;
-  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number; reportMax?: number };
+  rateLimit: { windowMinutes: number; apiMax: number; submitMax: number; reportMax?: number; placesMax?: number; runMax?: number };
   duplicateWindowMinutes: number;
   crmProvider: string | undefined;
   leadSheetWebhookUrl: string | undefined;
@@ -231,6 +253,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
   return {
     ...toDbConfig(parsed.data),
     branding: toBranding(parsed.data),
+    grid: { keywords: parsed.data.GRID_KEYWORDS, dailyScanCap: parsed.data.GRID_DAILY_SCAN_CAP },
     googlePlacesApiKey: parsed.data.GOOGLE_PLACES_API_KEY,
     staticMapsApiKey: parsed.data.GOOGLE_STATIC_MAPS_API_KEY,
     pagespeedApiKey: parsed.data.GOOGLE_PAGESPEED_API_KEY ?? parsed.data.PAGESPEED_API_KEY,
@@ -296,7 +319,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
     port: e.PORT,
     frontendOrigins: origins,
     trustProxy: e.TRUST_PROXY,
-    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX, reportMax: e.RATE_LIMIT_REPORT_MAX },
+    rateLimit: { windowMinutes: e.RATE_LIMIT_WINDOW_MINUTES, apiMax: e.RATE_LIMIT_API_MAX, submitMax: e.RATE_LIMIT_SUBMIT_MAX, reportMax: e.RATE_LIMIT_REPORT_MAX, placesMax: e.RATE_LIMIT_PLACES_MAX, runMax: e.RATE_LIMIT_RUN_MAX },
+    grid: { keywords: e.GRID_KEYWORDS, dailyScanCap: e.GRID_DAILY_SCAN_CAP },
     duplicateWindowMinutes: e.DUPLICATE_WINDOW_MINUTES,
     crmProvider: e.CRM_PROVIDER,
     leadSheetWebhookUrl: e.LEAD_SHEET_WEBHOOK_URL,

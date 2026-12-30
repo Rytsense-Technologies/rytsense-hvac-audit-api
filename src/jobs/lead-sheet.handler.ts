@@ -17,6 +17,7 @@ export function createLeadSheetHandler(deps: { sheet: LeadSheetService }): JobHa
 
     const result = await deps.sheet.push({
       auditId,
+      flow: lead.flow ?? 'form',
       name: lead.name,
       email: lead.email,
       phone: lead.phone,

@@ -50,6 +50,11 @@ export async function rotatePreviewToken(db: Queryable, auditId: string, tokenHa
   return (rowCount ?? 0) > 0;
 }
 
+/** Unlocking an audit run: gives its preview a usable token and the normal report lifetime. */
+export async function extendPreview(db: Queryable, auditId: string, tokenHash: string, expiresAt: Date): Promise<void> {
+  await db.query(`UPDATE reports SET report_url_token_hash = $2, expires_at = $3 WHERE audit_id = $1 AND kind = 'instant_preview'`, [auditId, tokenHash, expiresAt]);
+}
+
 export async function findPreviewByAuditId(db: Queryable, auditId: string): Promise<PreviewRow | null> {
   const { rows } = await db.query<PreviewRow>(
     `SELECT audit_id, kind, preview_status, snapshot, expires_at, created_at

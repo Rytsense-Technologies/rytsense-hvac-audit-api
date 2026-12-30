@@ -19,13 +19,14 @@ import { findPreviewByTokenHash } from '../repositories/report.repository';
 import { hashReportToken } from '../utils/crypto';
 import { AppError, NotFoundError } from '../utils/errors';
 import type { GrowthReportService, PublicGrowthState } from './growth/growth-report.service';
+import type { LocalReportService, PublicLocalReport } from './local-report.service';
 import type { PublicSnapshot } from './report-snapshot';
 
 export type PublicReport =
   | { status: 'pending'; retryAfterSeconds: number }
   | { status: 'failed' }
   /** `growth` is the HVAC Growth Audit Report; absent for audits created before it existed. */
-  | { status: 'ready'; report: PublicSnapshot; growth?: PublicGrowthState };
+  | { status: 'ready'; report: PublicSnapshot; growth?: PublicGrowthState; /** Audit runs only: everything the /hvac/free-hvac-audit/ report shows. */ local?: PublicLocalReport };
 
 export interface ReportService {
   getCurrent(token: string): Promise<PublicReport>;
@@ -42,7 +43,7 @@ export function pollDelaySeconds(ageMs: number): number {
   return 15;
 }
 
-export function createReportService(deps: { pool: Pool; growth?: Pick<GrowthReportService, 'getPublic'>; now?: () => Date }): ReportService {
+export function createReportService(deps: { pool: Pool; growth?: Pick<GrowthReportService, 'getPublic'>; local?: LocalReportService; now?: () => Date }): ReportService {
   const now = deps.now ?? (() => new Date());
   return {
     async getCurrent(token) {
@@ -56,7 +57,8 @@ export function createReportService(deps: { pool: Pool; growth?: Pick<GrowthRepo
       if (row.preview_status === 'ready' && row.snapshot) {
         // The instant report must stay readable whatever happens to the growth report.
         const growth = await deps.growth?.getPublic(row.audit_id).catch(() => null);
-        return { status: 'ready', report: row.snapshot, ...(growth ? { growth } : {}) };
+        const local = await deps.local?.getPublic(row.audit_id, growth?.status === 'ready' && growth.pdfReady);
+        return { status: 'ready', report: row.snapshot, ...(growth ? { growth } : {}), ...(local ? { local } : {}) };
       }
       if (row.preview_status === 'failed') return { status: 'failed' };
       // No job, or a job that ended without producing the snapshot: nothing will fill it.

@@ -4,7 +4,7 @@ import type { Queryable } from '../db/pool';
 export interface NewLead {
   gbpLink: string | null;
   noGbp: boolean;
-  website: string;
+  website: string | null;
   name: string;
   email: string;
   phone: string;
@@ -71,7 +71,7 @@ export interface SheetLeadRow {
   email: string;
   phone: string;
   submitted_company: string | null;
-  website: string;
+  website: string | null;
   gbp_link: string | null;
   qualifiers: Record<string, string>;
   consent_version: string;
@@ -80,12 +80,14 @@ export interface SheetLeadRow {
   consent_client_at: Date | null;
   created_at: Date;
   sheet_sync_status: 'not_configured' | 'pending' | 'synced' | 'failed';
+  flow?: 'form' | 'run';
 }
 
 /** Lead fields for the Google Sheet mirror, looked up by audit. */
 export async function findSheetLeadByAuditId(db: Queryable, auditId: string): Promise<SheetLeadRow | null> {
   const { rows } = await db.query<SheetLeadRow>(
-    `SELECT a.id AS audit_id, l.id AS lead_id, l.name, l.email, l.phone, l.submitted_company, l.website, l.gbp_link,
+    `SELECT a.id AS audit_id, l.id AS lead_id, l.name, l.email, l.phone, a.flow,
+            COALESCE(l.submitted_company, CASE WHEN a.flow = 'run' THEN COALESCE(a.business_name, a.submitted_name) END) AS submitted_company, l.website, l.gbp_link,
             l.qualifiers, l.consent_version, l.consent_text, l.consent_at, l.consent_client_at, l.created_at, l.sheet_sync_status
        FROM audits a JOIN leads l ON l.id = a.lead_id
       WHERE a.id = $1`,

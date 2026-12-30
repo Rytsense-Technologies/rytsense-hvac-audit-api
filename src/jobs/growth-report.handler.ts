@@ -9,6 +9,7 @@
  */
 import type { Pool } from 'pg';
 
+import { isWaitingForLead } from '../repositories/audit-run.repository';
 import { countActiveCollectors } from '../repositories/growth-report.repository';
 import type { GrowthReportService } from '../services/growth/growth-report.service';
 import { JOB_TYPES, enqueueJob, type Job } from './queue';
@@ -63,6 +64,8 @@ export function withGrowthTrigger(handler: JobHandler): JobHandler {
       const auditId = auditIdOf(job);
       if (!auditId) return;
       try {
+        // An audit run gets its growth report when the visitor unlocks it, not before.
+        if (await isWaitingForLead(ctx.pool, auditId)) return;
         await enqueueJob(ctx.pool, {
           type: JOB_TYPES.growthReport,
           auditId,

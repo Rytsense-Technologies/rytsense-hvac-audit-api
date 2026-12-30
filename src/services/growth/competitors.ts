@@ -150,7 +150,8 @@ export function buildComparison(input: { self: CompetitorEntity; rivals: RivalFa
   const unread = competitors.filter((c) => !c.site && c.website).map((c) => c.name);
   if (noSite.length) limits.push(`Google lists no website for ${noSite.join(' or ')}, so only Google data is compared for ${noSite.length === 1 ? 'that business' : 'those businesses'}.`);
   if (unread.length) limits.push(`We could not read the website of ${unread.join(' or ')}, so only Google data is compared for ${unread.length === 1 ? 'that business' : 'those businesses'}.`);
-  if (!input.self.site) limits.push('Your own website could not be read, so website features are not compared.');
+  if (!input.self.website) limits.push('No website was found for your business, so website features are not compared.');
+  else if (!input.self.site) limits.push('Your own website could not be read, so website features are not compared.');
   const who = competitors.length === 1 ? 'the local competitor' : `the strongest of ${competitors.length} local competitors`;
   return {
     status: limits.length ? 'limited' : 'complete',

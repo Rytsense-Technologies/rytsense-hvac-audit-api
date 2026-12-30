@@ -93,7 +93,7 @@ export function createGrowthReportService(deps: GrowthReportServiceDeps): Growth
     const diag = audit.collection_diagnostics ?? {};
     return {
       audit: {
-        website: audit.website,
+        website: audit.website ?? '',
         submittedAt: audit.created_at,
         noGbp: audit.no_gbp,
         submittedCompany: audit.company,

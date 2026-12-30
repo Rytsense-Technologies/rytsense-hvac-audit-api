@@ -85,7 +85,8 @@ export function buildGrowthReport(input: GrowthInputs, generatedAt: Date): Growt
   const { opportunities, actionPlan } = buildOpportunities(findings, { city: audit.city, profile, comparison: competitors });
 
   const notices: string[] = [];
-  if (!profile?.readable) notices.push('Your website could not be read by our automated check, so website items are marked Not Checked. They did not lower your score.');
+  if (!audit.website) notices.push('No website was found for your business, so your website could not be checked.');
+  else if (!profile?.readable) notices.push('Your website could not be read by our automated check, so website items are marked Not Checked. They did not lower your score.');
   if (!onGoogle && !audit.noGbp) notices.push('Google Business Profile data was not available, so Google items are marked Not Checked. They did not lower your score.');
   if (competitors.limitation) notices.push(competitors.limitation);
 

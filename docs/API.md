@@ -128,3 +128,50 @@ Header `Authorization: Bearer <ADMIN_API_KEY>`.
 |---|---|
 | `POST /api/v1/admin/audits/:id/growth-report` | 202. Queues a new version from stored evidence. `queued: false` when one is already queued |
 | `GET /api/v1/admin/audits/:id/growth-reports` | 200. Version history: status, PDF status and attempts, scores, check counts, last error |
+
+## Audit page: business search (POST /api/v1/places/*)
+
+For `/hvac/free-hvac-audit/`. JSON bodies, unknown fields rejected, `RATE_LIMIT_PLACES_MAX` per IP per minute (default 30). Without `GOOGLE_PLACES_API_KEY` every route answers `503`. A Google outage is also `503`; nothing found is `404` (lists come back empty instead). Results are cached in memory for 24 hours, except suggestions.
+
+| Route | Body | `data` |
+|---|---|---|
+| `/places/suggest` | `{ q, session? }` | `{ items: [{ placeId, name, address, serviceArea }] }` |
+| `/places/search` | `{ q }` | same |
+| `/places/link` | `{ url }` (Google Maps or Business Profile link) | `{ place }` |
+| `/places/details` | `{ place_id, session? }` | `{ place }` |
+| `/places/area` | `{ q }` | `{ address, location: { lat, lng } }` |
+
+`place`: `{ placeId, name, address, city, rating, reviewCount, category, website, phone, hours, location, serviceArea, mapsUrl, closed: 'permanent' | 'temporary' | null, hvac }`. Missing values are `null`. In suggestions `serviceArea` means Google returned no address line (Autocomplete has no such flag). Send the same `session` with every suggestion and the details call that ends it.
+
+## Audit page: audit runs
+
+The audit runs first and the contact form comes last. All responses are `no-store`.
+
+### POST /api/v1/audit-runs
+
+`{ place_id?, gbp_link?, business_name?, city?, website?, keywords: [1 to 3, up to 60 characters], center?: { lat, lng }, area_miles: 1 to 20 in steps of 0.5 }`. Needs `place_id` or `business_name`. Optional `Idempotency-Key`: the same key and body returns the same audit with a new token (the old one stops working); the same key with another body is `409`. Limit `RATE_LIMIT_RUN_MAX` (default 5 per window).
+
+`201 { runToken }`. `404` unknown business, `422` permanently closed, `503` Google could not be read. No lead is stored. An audit nobody unlocks is deleted after 24 hours.
+
+### GET /api/v1/audit-runs/current
+
+`Authorization: Bearer <runToken>`. `data`: `{ state: 'running' | 'ready' | 'unlocked' | 'failed', steps: [{ key, state: 'waiting' | 'running' | 'done' | 'skipped' }], counts: { checks, spots, assistants, fixes }, retryAfterSeconds }`. Steps: `listing`, `grid`, `rivals`, `website`, `ai`, `scoring`. No scores. `404` unknown token, `410` expired.
+
+### POST /api/v1/audit-runs/unlock
+
+`Authorization: Bearer <runToken>`. `{ name, email, phone, consent: true, consent_version: 'hvac-audit-v2-2026-12-30', consent_at, company?, after_hours?: 'voicemail' | 'answering_service' | 'on_call' | 'ai_receptionist', reply_speed?: '5m' | '1h' | 'same_day' | 'next_day' }`. The phone must be a US number.
+
+`200 { reportToken }`. Saves the lead with the server's copy of the consent wording, scores the two answers (after-hours calls, reply speed), and queues the Sheet mirror and the growth report. A repeat returns a new report token and no second lead. `409` while the audit is running or if it failed.
+
+### GET /api/v1/reports/current: `data.local`
+
+Present for audit runs once the report is ready. Shape: `PublicLocalReport` in `src/services/local-report.service.ts`. Anything not measured is `null` or left out. `rank` 21 means "not in the first 20 results".
+
+### Grid settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `GRID_KEYWORDS` | 1 | Keywords scanned per audit (0 to 3), 49 Google searches each |
+| `GRID_DAILY_SCAN_CAP` | 20 | Keyword grids per rolling 24 hours, all visitors; 0 = no new grids |
+
+The same business, keyword, center and area within 24 hours reuses the stored grid without a search. When the cap is reached the audit still finishes; the Maps checks stay Not checked.

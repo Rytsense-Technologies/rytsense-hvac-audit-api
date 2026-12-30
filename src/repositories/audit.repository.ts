@@ -28,10 +28,17 @@ export interface AuditStatusRow {
   status_changed_at: Date;
 }
 
+export type AuditFlow = 'form' | 'run';
+
 export interface AuditCollectRow {
   id: string;
-  lead_id: string;
-  website: string;
+  /** Null for an audit run whose visitor has not left contact details yet. */
+  lead_id: string | null;
+  /** Null for an audit run of a business without a website. */
+  website: string | null;
+  flow?: AuditFlow;
+  submitted_name?: string | null;
+  submitted_city?: string | null;
   catalogue_version: string;
   gbp_link: string | null;
   status: AuditStatus;
@@ -137,6 +144,9 @@ export async function findForCollectionById(
        id,
        lead_id,
        website,
+       flow,
+       submitted_name,
+       submitted_city,
        catalogue_version,
        gbp_link,
        status,

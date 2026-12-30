@@ -88,6 +88,8 @@ notepad .env
 | `DB_POOL_MAX` | no | Default 5 |
 | `TRUST_PROXY` | no | Proxy hops for the client IP: 0 locally, 1 on Render |
 | `RATE_LIMIT_WINDOW_MINUTES` / `RATE_LIMIT_API_MAX` / `RATE_LIMIT_SUBMIT_MAX` | no | Defaults 15 / 100 / 5 |
+| `RATE_LIMIT_PLACES_MAX` / `RATE_LIMIT_RUN_MAX` | no | Audit page: searches per minute (30), new runs per window (5) |
+| `GRID_KEYWORDS` / `GRID_DAILY_SCAN_CAP` | no | Google Maps grid: keywords per audit (1), keyword grids per day (20). See docs/API.md |
 | `DUPLICATE_WINDOW_MINUTES` | no | Identical submissions within this window return the first audit. Default 10 |
 | `LOG_LEVEL` | no | `debug`, `info` (default), `warn`, `error`, `silent` |
 | `CRM_PROVIDER` | **leave empty** | Startup fails if set: no CRM integration exists yet |

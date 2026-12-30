@@ -17,7 +17,7 @@ const PLACES_BASE_URL = 'https://places.googleapis.com/v1/places';
 const PLACES_SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024; // 256 KB
-const PLACE_ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
+export const PLACE_ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
 const US_ZIP_RE = /^[0-9]{5}(-[0-9]{4})?$/;
 
 const addressComponentSchema = z.object({
@@ -189,7 +189,7 @@ export function parseAddressComponents(components: z.infer<typeof addressCompone
   return { city, zip, neighborhood };
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<{ ok: true; text: string } | { ok: false }> {
+export async function readBoundedText(response: Response, maxBytes: number): Promise<{ ok: true; text: string } | { ok: false }> {
   const contentLength = response.headers.get('content-length');
   if (contentLength !== null) {
     const len = Number(contentLength);
@@ -255,7 +255,7 @@ function namesMatch(extracted: string, candidate: string): boolean {
   return overlap === primaryTokens.length;
 }
 
-function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+export function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6_371_000;
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);

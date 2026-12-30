@@ -11,7 +11,12 @@ import type { Pool } from 'pg';
 import type { Logger } from '../utils/logger';
 import { claimJobs, completeJob, failJob, releaseStaleJobs, type Job } from './queue';
 
-export type JobHandler = (job: Job, ctx: { pool: Pool; logger: Logger }) => Promise<void>;
+export interface JobContext {
+  pool: Pool;
+  logger: Logger;
+}
+
+export type JobHandler = (job: Job, ctx: JobContext) => Promise<void>;
 
 /**
  * Thrown by a job handler when an outcome is permanent (e.g. invalid payload, unresolvable

@@ -4,9 +4,10 @@
  * Render Free Web Service: one process, one database pool.
  */
 import { createApp } from './app';
-import { ConfigError, loadConfig, loadDotEnv, toBranding, type AppConfig } from './config/env';
+import { ConfigError, DEFAULT_GRID, loadConfig, loadDotEnv, toBranding, type AppConfig } from './config/env';
 import { createPool } from './db/pool';
 import { createAuditCollectHandler } from './jobs/audit-collect.handler';
+import { createAuditGridHandler } from './jobs/audit-grid.handler';
 import { createAuditWebsiteHandler } from './jobs/audit-website.handler';
 import { createGrowthReportHandler, withGrowthTrigger } from './jobs/growth-report.handler';
 import { createLeadSheetHandler } from './jobs/lead-sheet.handler';
@@ -17,6 +18,7 @@ import { JOB_TYPES } from './jobs/queue';
 import { createWorker, type JobHandler } from './jobs/worker';
 import { createGbpResolver } from './services/gbp-resolver.service';
 import { createPlacesService } from './services/places.service';
+import { createPlacesLookupService } from './services/places-lookup.service';
 import { createAiReadinessService } from './services/ai-readiness.service';
 import { createAiVisibilityService } from './services/ai-visibility.service';
 import { createGrowthReportService } from './services/growth/growth-report.service';
@@ -39,6 +41,10 @@ export function buildEmbeddedWorkerHandlers(config: AppConfig): Record<string, J
     [JOB_TYPES.auditWebsite]: withGrowthTrigger(createAuditWebsiteHandler({
       pageSpeed: createPageSpeedService({ apiKey: config.integrations.pagespeedApiKey }),
       aiReadiness: createAiReadinessService({ geminiApiKey: config.integrations.geminiApiKey }),
+    })),
+    [JOB_TYPES.auditGrid]: withGrowthTrigger(createAuditGridHandler({
+      places: createPlacesLookupService({ apiKey: config.integrations.googlePlacesApiKey }),
+      grid: config.grid ?? DEFAULT_GRID,
     })),
     [JOB_TYPES.growthReport]: createGrowthReportHandler({
       service: (pool) => createGrowthReportService({ pool, branding: config.branding ?? toBranding(), pdfAssets: createPdfAssetFetcher({ staticMapsApiKey: config.integrations.staticMapsApiKey }) }),

@@ -23,6 +23,8 @@ import type { AiVisibilityService } from '../services/ai-visibility.service';
 import type { GbpResolver } from '../services/gbp-resolver.service';
 import type { PlacesService, VerifiedPlaceDetails } from '../services/places.service';
 import type { AuditStatus } from '../types/audit';
+import type { Logger } from '../utils/logger';
+import { collectAuditRun } from './audit-run-collect';
 import { PermanentJobError, type JobHandler } from './worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -181,11 +183,12 @@ export function buildGbpAndAiCheckResults(params: {
   return out;
 }
 
-async function completeEnrichmentTransaction(
+export async function completeEnrichmentTransaction(
   pool: Pool,
   params: {
     auditId: string;
-    leadId: string;
+    /** Null for an audit run without a lead yet: only the audit is enriched. */
+    leadId: string | null;
     catalogueVersion?: string;
     actor: string;
     allowInReview?: boolean;
@@ -218,10 +221,12 @@ async function completeEnrichmentTransaction(
 
     if (params.enrichment) {
       await updateAuditEnrichment(client, params.auditId, params.enrichment);
-      await updateLeadEnrichment(client, params.leadId, {
-        placeId: params.enrichment.placeId ?? null,
-        company: params.enrichment.businessName ?? null,
-      });
+      if (params.leadId) {
+        await updateLeadEnrichment(client, params.leadId, {
+          placeId: params.enrichment.placeId ?? null,
+          company: params.enrichment.businessName ?? null,
+        });
+      }
     }
 
     if (params.rivals && params.rivals.length > 0) {
@@ -244,6 +249,74 @@ async function completeEnrichmentTransaction(
       }
     }
   });
+}
+
+export type AiRunStatus = 'completed' | 'partial' | 'failed' | 'not_configured' | 'not_collected';
+export interface AiEngineOutcome {
+  provider: 'openai' | 'gemini' | 'perplexity';
+  status: 'completed' | 'partial' | 'failed' | 'not_configured';
+  promptsAttempted: number;
+  answersCollected: number;
+  error?: string;
+}
+
+/** Asks the configured AI assistants. Nothing is asked without a business name and a city. */
+export async function runAiChecks(
+  service: AiVisibilityService | undefined,
+  p: { auditId: string; details: Pick<VerifiedPlaceDetails, 'businessName' | 'city' | 'zip' | 'neighborhood' | 'primaryType' | 'types'>; rivals: RivalInput[]; logger: Logger },
+): Promise<{ aiAnswers: AiAnswerInput[]; aiStatus: AiRunStatus; aiEngines: AiEngineOutcome[] }> {
+  const { auditId, details, rivals, logger } = p;
+  let aiAnswers: AiAnswerInput[] = [];
+  let aiStatus: AiRunStatus = 'not_collected';
+  let aiEngines: AiEngineOutcome[] = [];
+
+  if (service && details.businessName && details.city) {
+    const aiRes = await service.runVisibilityChecks({
+      businessName: details.businessName,
+      city: details.city,
+      zip: details.zip,
+      neighborhood: details.neighborhood,
+      rivalNames: rivals.map((r) => r.name),
+      businessCategory: aiBusinessCategory(details),
+    });
+    aiAnswers = aiRes.answers;
+    const toProvider = (e: string): 'openai' | 'gemini' | 'perplexity' =>
+      e === 'ChatGPT' ? 'openai' : e === 'Gemini' ? 'gemini' : 'perplexity';
+
+    aiEngines = aiRes.engineStatuses.map((es) => ({
+      provider: toProvider(es.engine),
+      status:
+        es.status === 'not_configured'
+          ? 'not_configured'
+          : es.status === 'error'
+            ? 'failed'
+            : es.answersCollected < es.promptsAttempted
+              ? 'partial'
+              : 'completed',
+      promptsAttempted: es.promptsAttempted,
+      answersCollected: es.answersCollected,
+      ...(es.error ? { error: es.error } : {}),
+    }));
+
+    const configured = aiEngines.filter((e) => e.status !== 'not_configured');
+    if (configured.length === 0) {
+      aiStatus = 'not_configured';
+    } else if (configured.every((e) => e.status === 'completed')) {
+      aiStatus = 'completed';
+    } else if (configured.some((e) => e.answersCollected > 0)) {
+      aiStatus = 'partial';
+    } else {
+      aiStatus = 'failed';
+    }
+
+    logger.info('ai visibility run finished', {
+      auditId,
+      aiStatus,
+      answersCollected: aiAnswers.length,
+      engines: aiEngines.map((e) => ({ provider: e.provider, status: e.status, collected: e.answersCollected })),
+    });
+  }
+  return { aiAnswers, aiStatus, aiEngines };
 }
 
 export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
@@ -285,6 +358,11 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
         logger.info('audit.collect skipped after concurrent status change', { auditId, outcome: 'skipped' });
         return;
       }
+    }
+
+    if (audit.flow === 'run' && !forceReenrich) {
+      await collectAuditRun(job, { pool, logger }, deps, audit);
+      return;
     }
 
     const resolution = await deps.gbpResolver.resolve(audit.gbp_link);
@@ -435,62 +513,7 @@ export function createAuditCollectHandler(deps: AuditCollectDeps): JobHandler {
       }
     }
 
-    let aiAnswers: AiAnswerInput[] = [];
-    let aiStatus: 'completed' | 'partial' | 'failed' | 'not_configured' | 'not_collected' = 'not_collected';
-    let aiEngines: Array<{
-      provider: 'openai' | 'gemini' | 'perplexity';
-      status: 'completed' | 'partial' | 'failed' | 'not_configured';
-      promptsAttempted: number;
-      answersCollected: number;
-      error?: string;
-    }> = [];
-
-    if (deps.aiVisibilityService && details.businessName && details.city) {
-      const aiRes = await deps.aiVisibilityService.runVisibilityChecks({
-        businessName: details.businessName,
-        city: details.city,
-        zip: details.zip,
-        neighborhood: details.neighborhood,
-        rivalNames: rivals.map((r) => r.name),
-        businessCategory: aiBusinessCategory(details),
-      });
-      aiAnswers = aiRes.answers;
-      const toProvider = (e: string): 'openai' | 'gemini' | 'perplexity' =>
-        e === 'ChatGPT' ? 'openai' : e === 'Gemini' ? 'gemini' : 'perplexity';
-
-      aiEngines = aiRes.engineStatuses.map((es) => ({
-        provider: toProvider(es.engine),
-        status:
-          es.status === 'not_configured'
-            ? 'not_configured'
-            : es.status === 'error'
-              ? 'failed'
-              : es.answersCollected < es.promptsAttempted
-                ? 'partial'
-                : 'completed',
-        promptsAttempted: es.promptsAttempted,
-        answersCollected: es.answersCollected,
-        ...(es.error ? { error: es.error } : {}),
-      }));
-
-      const configured = aiEngines.filter((e) => e.status !== 'not_configured');
-      if (configured.length === 0) {
-        aiStatus = 'not_configured';
-      } else if (configured.every((e) => e.status === 'completed')) {
-        aiStatus = 'completed';
-      } else if (configured.some((e) => e.answersCollected > 0)) {
-        aiStatus = 'partial';
-      } else {
-        aiStatus = 'failed';
-      }
-
-      logger.info('ai visibility run finished', {
-        auditId,
-        aiStatus,
-        answersCollected: aiAnswers.length,
-        engines: aiEngines.map((e) => ({ provider: e.provider, status: e.status, collected: e.answersCollected })),
-      });
-    }
+    const { aiAnswers, aiStatus, aiEngines } = await runAiChecks(deps.aiVisibilityService, { auditId, details, rivals, logger });
 
     const checkResults = buildGbpAndAiCheckResults({
       details,

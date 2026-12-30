@@ -65,6 +65,11 @@ export function createAuditWebsiteHandler(deps: AuditWebsiteDeps): JobHandler {
       logger.info('audit.website skipped: no pending instant preview', { auditId, outcome: 'skipped' });
       return;
     }
+    const website = audit.website;
+    if (!website) {
+      logger.info('audit.website skipped: the business has no website', { auditId, outcome: 'skipped' });
+      return;
+    }
     if (audit.catalogue_version !== catalogue.version) {
       await markPreviewFailed(pool, auditId);
       throw new PermanentJobError('catalogue_mismatch', `Audit uses catalogue ${audit.catalogue_version}, worker has ${catalogue.version}`);
@@ -74,10 +79,10 @@ export function createAuditWebsiteHandler(deps: AuditWebsiteDeps): JobHandler {
     // PageSpeed (Google fetches the page, not us) runs while we crawl. Its score is used only
     // when our own crawl reached the homepage, so a blocked or off-site address stays unscored.
     const [crawled, psiOutcome] = await Promise.all([
-      crawl(audit.website),
+      crawl(website),
       deps.pageSpeed.runFullAudit
-        ? deps.pageSpeed.runFullAudit(audit.website)
-        : deps.pageSpeed.mobilePerformance(audit.website),
+        ? deps.pageSpeed.runFullAudit(website)
+        : deps.pageSpeed.mobilePerformance(website),
     ]);
     let fullPsi: FullPageSpeedReport | null = null;
     let psi: PageSpeedResult | null = null;
@@ -135,7 +140,7 @@ export function createAuditWebsiteHandler(deps: AuditWebsiteDeps): JobHandler {
     const score = scoreAudit({ values }, catalogue, rules);
 
     const generatedAt = now();
-    const websiteUrl = crawled.homepageUrl ?? audit.website;
+    const websiteUrl = crawled.homepageUrl ?? website;
     const hasGbpFields = Boolean(audit.place_id || audit.business_name || audit.gbp_address || audit.gbp_phone || audit.gbp_rating != null);
     const snapshot = buildSnapshot({
       score,
